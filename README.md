@@ -41,3 +41,6 @@ Instead of relying on tupel structs with one field, Patina brings a `newtype` ke
 
 ## Rust interopability
 Patina targets direct Rust-ABI via `extern "Rust"` and a native `[rust_dependencies]` field in the Tare package manager.
+
+## License
+This project is licensed under the Apache 2.0 License.
