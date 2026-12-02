@@ -1,0 +1,56 @@
+[llvm]
+version = "23.1.6"
+# Defaults to the official llvm-project Git repository. This can be a fork URL.
+source = "https://github.com/llvm/llvm-project.git"
+
+[build]
+default_features = ["llvm-x86", "lld"]
+cmake_args = []
+
+[features.llvm-x86]
+targets = ["X86"]
+
+[features.llvm-aarch64]
+targets = ["AArch64"]
+
+[features.llvm-riscv]
+targets = ["RISCV"]
+
+[features.llvm-arm]
+targets = ["ARM"]
+
+[features.llvm-amdgpu]
+targets = ["AMDGPU"]
+
+[features.llvm-webassembly]
+targets = ["WebAssembly"]
+
+[features.llvm-powerpc]
+targets = ["PowerPC"]
+
+[features.llvm-nvptx]
+targets = ["NVPTX"]
+
+[features.llvm-mips]
+targets = ["Mips"]
+
+[features.llvm-sparc]
+targets = ["Sparc"]
+
+[features.llvm-systemz]
+targets = ["SystemZ"]
+
+[features.llvm-loongarch]
+targets = ["LoongArch"]
+
+[features.llvm-bpf]
+targets = ["BPF"]
+
+[features.llvm-hexagon]
+targets = ["Hexagon"]
+
+[features.llvm-xcore]
+targets = ["XCore"]
+
+[features.lld]
+projects = ["lld"]

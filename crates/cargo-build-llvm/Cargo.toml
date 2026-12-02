@@ -1,0 +1,15 @@
+[package]
+name = "cargo-build-llvm"
+version = "0.1.0"
+edition = "2024"
+description = "Build static LLVM and LLD for a Cargo project before invoking cargo build"
+license = "MIT"
+
+[[bin]]
+name = "cargo-build-llvm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

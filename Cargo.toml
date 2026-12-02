@@ -1,0 +1,31 @@
+[package]
+edition = "2024"
+name = "patinac"
+version = "0.1.0"
+
+[workspace]
+members = ["crates/cargo-build-llvm"]
+resolver = "3"
+
+[features]
+default = []
+llvm-x86 = []
+llvm-aarch64 = []
+llvm-riscv = []
+llvm-arm = []
+llvm-amdgpu = []
+llvm-webassembly = []
+llvm-powerpc = []
+llvm-nvptx = []
+llvm-mips = []
+llvm-sparc = []
+llvm-systemz = []
+llvm-loongarch = []
+llvm-bpf = []
+llvm-hexagon = []
+llvm-xcore = []
+lld = []
+
+[dependencies]
+inkwell = {version = "0.11.0", features = ["llvm23-1"]}
+llvm-sys = { version = "231.0.3", features = ["prefer-static"] }
