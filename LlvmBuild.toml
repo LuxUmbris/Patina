@@ -4,8 +4,9 @@ version = "23.1.6"
 source = "https://github.com/llvm/llvm-project.git"
 
 [build]
-default_features = ["llvm-x86", "lld"]
 cmake_args = []
+default_features = ["llvm-x86", "lld"]
+jobs = 6
 
 [features.llvm-x86]
 targets = ["X86"]

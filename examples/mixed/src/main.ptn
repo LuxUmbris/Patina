@@ -1,0 +1,10 @@
+mod bridge;
+
+fn main() -> i32 {
+    bridge::answer()
+}
+
+fn exact(x: i32) -> i32
+requires: x == 42,
+ensures: result == 42,
+{ x }

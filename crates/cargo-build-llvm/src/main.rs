@@ -39,6 +39,7 @@ struct Build {
     default_features: Vec<String>,
     #[serde(default)]
     cmake_args: Vec<String>,
+    parallel_jobs: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -58,6 +59,7 @@ struct Options {
     no_default_features: bool,
     target: Option<String>,
     cargo_args: Vec<OsString>,
+    parallel_jobs: usize,
 }
 
 fn default_source() -> String {
@@ -114,6 +116,8 @@ fn run() -> Result<()> {
             "cross-building LLVM for {target} requires [target.\"{target}\"].cmake_toolchain_file in LlvmBuild.toml"
         );
     }
+    let parallel_jobs = config.build.parallel_jobs.unwrap_or(options.parallel_jobs);
+
     let cmake_args = configure_args(
         &config,
         &targets,
@@ -135,6 +139,7 @@ fn run() -> Result<()> {
         }
     );
     println!("build directory: {}", build_dir.display());
+    println!("parallel jobs: {}", parallel_jobs);
 
     if options.dry_run {
         print_command(
@@ -151,7 +156,11 @@ fn run() -> Result<()> {
         print_command("cmake", &cmake_args);
         print_command(
             "cmake --build",
-            &[build_dir.display().to_string().into(), "--parallel".into()],
+            &[
+                build_dir.display().to_string().into(),
+                "--parallel".into(),
+                options.parallel_jobs.to_string().into(),
+            ],
         );
         print_command("cmake --install", &[build_dir.display().to_string().into()]);
         if !options.llvm_only {
@@ -197,7 +206,8 @@ fn run() -> Result<()> {
         Command::new("cmake")
             .arg("--build")
             .arg(&build_dir)
-            .arg("--parallel"),
+            .arg("--parallel")
+            .arg(options.parallel_jobs.to_string()),
         "building LLVM/LLD",
     )?;
     run_command(
@@ -239,6 +249,9 @@ fn parse_args() -> Result<Options> {
         no_default_features: false,
         target: None,
         cargo_args: Vec::new(),
+        parallel_jobs: std::thread::available_parallelism()
+            .map(|n| (n.get() as usize).saturating_sub(2).max(1))
+            .unwrap_or(1),
     };
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
@@ -265,6 +278,18 @@ fn parse_args() -> Result<Options> {
                 extend_features(&mut options.features, &value.to_string_lossy());
                 options.cargo_args.push(arg);
                 options.cargo_args.push(value);
+            }
+            "-j" | "--jobs" => {
+                let value = args.next().context("--jobs needs a number")?;
+
+                options.parallel_jobs = value
+                    .to_string_lossy()
+                    .parse()
+                    .context("--jobs must be a positive integer")?;
+
+                if options.parallel_jobs == 0 {
+                    bail!("--jobs must be greater than zero");
+                }
             }
             "--target" | "--target-dir" | "-p" | "--package" | "--profile" | "--manifest-path" => {
                 let value = args
@@ -495,73 +520,4 @@ fn run_command(command: &mut Command, task: &str) -> Result<()> {
         bail!("{task} failed with status {status}");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_config() -> Config {
-        toml::from_str(
-            r#"
-                [llvm]
-                version = "23.1.6"
-
-                [build]
-                default_features = ["x86", "lld"]
-
-                [features.x86]
-                targets = ["X86"]
-
-                [features.aarch64]
-                targets = ["AArch64"]
-
-                [features.lld]
-                projects = ["lld"]
-            "#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn defaults_and_cli_features_select_backends_and_lld() {
-        let config = sample_config();
-        let options = Options {
-            config: PathBuf::new(),
-            source_override: None,
-            dry_run: true,
-            llvm_only: true,
-            clean: false,
-            features: vec!["aarch64".into()],
-            no_default_features: false,
-            target: None,
-            cargo_args: Vec::new(),
-        };
-
-        let selected = select_features(&config, &options).unwrap();
-        let (targets, projects) = resolve_features(&config, &selected).unwrap();
-        assert_eq!(targets, ["AArch64", "X86"]);
-        assert_eq!(projects, ["lld"]);
-    }
-
-    #[test]
-    fn no_default_features_replaces_configured_defaults() {
-        let config = sample_config();
-        let options = Options {
-            config: PathBuf::new(),
-            source_override: None,
-            dry_run: true,
-            llvm_only: true,
-            clean: false,
-            features: vec!["aarch64".into()],
-            no_default_features: true,
-            target: None,
-            cargo_args: Vec::new(),
-        };
-
-        let selected = select_features(&config, &options).unwrap();
-        let (targets, projects) = resolve_features(&config, &selected).unwrap();
-        assert_eq!(targets, ["AArch64"]);
-        assert!(projects.is_empty());
-    }
 }

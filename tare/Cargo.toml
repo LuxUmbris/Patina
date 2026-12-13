@@ -1,0 +1,10 @@
+[package]
+name = "tare"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

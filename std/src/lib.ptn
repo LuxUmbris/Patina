@@ -1,0 +1,19 @@
+/// Clamp a byte offset to an inclusive interval. Empty intervals are valid.
+pub fn clamp_offset(offset: usize, first: usize, last: usize) -> result: usize
+requires:
+    first <= last,
+ensures:
+    first <= result && result <= last,
+{
+    offset.clamp(first, last)
+}
+
+/// Count the bytes between ordered offsets, without wrapping.
+pub fn offset_distance(first: usize, last: usize) -> result: usize
+requires:
+    first <= last,
+ensures:
+    result == last - first,
+{
+    last - first
+}

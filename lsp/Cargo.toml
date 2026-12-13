@@ -1,0 +1,19 @@
+[package]
+edition = "2024"
+name = "lsp"
+version = "0.1.0"
+
+[dependencies]
+patinac = {path = ".."}
+
+[dependencies.lsp-server]
+optional = true
+version = "0.10"
+
+[dependencies.lsp-types]
+optional = true
+version = "0.97"
+
+[features]
+lsp-server = ["dep:lsp-server"]
+lsp-types = ["dep:lsp-types"]

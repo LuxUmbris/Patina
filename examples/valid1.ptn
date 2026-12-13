@@ -1,0 +1,23 @@
+fn divide(x: f32, y: f32) -> result: f32 
+requires: 
+    y != 0.0,
+{
+    x / y
+}
+
+fn get_some() -> f32
+{
+    0.0
+}
+
+fn get_positive() -> out: f32
+ensures: 
+    out > 0,
+{
+    if get_some() > 0 { get_some() }
+    else { 2 }
+}
+
+fn main() {
+    println!("result = {}", divide(4.0, get_some()));
+}

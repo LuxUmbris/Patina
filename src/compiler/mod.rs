@@ -1,3 +1,10 @@
+mod backend;
+mod contracts;
+pub mod driver;
 pub mod error;
-pub mod parser;
+mod hir;
+mod initialization;
+mod mir;
+mod parser;
+mod source;
 pub mod tokenizer;
