@@ -1,8 +1,3 @@
-pub mod allocator;
-pub mod cli;
-pub mod compiler;
-pub mod essential;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    Ok(())
+fn main() -> std::process::ExitCode {
+    patinac::compiler::driver::cli(std::env::args_os().skip(1))
 }

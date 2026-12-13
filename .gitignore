@@ -1,3 +1,9 @@
 target
 *.o
 *.a*
+.bin
+*test
+*.exe
+*.so
+*.dll
+*.dylib

@@ -1,0 +1,27 @@
+fn zero() -> out: i32 // pure
+ensures: out == 0,
+{
+    0
+}
+
+fn wrap_zero() -> out: i32 // pure
+ensures: out == 0,
+{
+    zero()
+}
+
+fn divide(x: i32, y: i32) -> result: i32 
+requires: y != wrap_zero(),
+{
+    x // just for testing because division isn't implemented yet
+}
+
+fn get_some() -> out: i32
+ensures: out > zero(),
+{
+    2
+}
+
+fn main() -> i32 {
+    divide(4, get_some())
+}

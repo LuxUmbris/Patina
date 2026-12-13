@@ -2,30 +2,52 @@
 edition = "2024"
 name = "patinac"
 version = "0.1.0"
+autobins = false
+autotests = false
 
 [workspace]
-members = ["crates/cargo-build-llvm"]
+members = ["crates/cargo-build-llvm", "tare"]
+exclude = ["lsp"]
 resolver = "3"
 
 [features]
 default = []
-llvm-x86 = []
+lld = []
 llvm-aarch64 = []
-llvm-riscv = []
-llvm-arm = []
 llvm-amdgpu = []
-llvm-webassembly = []
-llvm-powerpc = []
-llvm-nvptx = []
-llvm-mips = []
-llvm-sparc = []
-llvm-systemz = []
-llvm-loongarch = []
+llvm-arm = []
 llvm-bpf = []
 llvm-hexagon = []
+llvm-loongarch = []
+llvm-mips = []
+llvm-nvptx = []
+llvm-powerpc = []
+llvm-riscv = []
+llvm-sparc = []
+llvm-systemz = []
+llvm-webassembly = []
+llvm-x86 = []
 llvm-xcore = []
-lld = []
 
 [dependencies]
-inkwell = {version = "0.11.0", features = ["llvm23-1"]}
-llvm-sys = { version = "231.0.3", features = ["prefer-static"] }
+inkwell = { version = "0.11.0", default-features = false, features = ["llvm23-1", "target-x86"] }
+llvm-sys = {version = "231.0.3", features = ["prefer-static"]}
+tempfile = "3"
+unicode-normalization = "0.1"
+unicode-width = "0.2"
+unicode-ident = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "patinac"
+path = "src/main.rs"
+
+[[test]]
+name = "tokenizer"
+path = "tests/tokenizer.rs"
+
+[[test]]
+name = "recovery_driver"
+path = "tests/recovery_driver.rs"

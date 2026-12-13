@@ -1,0 +1,13 @@
+fn pick(x: i32, flag: bool) -> i32 {
+    if flag {
+        if x < 0 { 0 } else { x }
+    } else {
+        7
+    }
+}
+
+fn main() -> i32 {
+    let n: i32 = 42;
+    let chosen = pick(n, n == 42);
+    pick(chosen, pick(0, false) == 7)
+}
