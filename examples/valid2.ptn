@@ -15,7 +15,7 @@ requires:
 y != wrap_zero(),
 x != -2147483648,
 {
-    x / y // just for testing because division isn't implemented yet
+    x / y
 }
 
 fn get_some() -> out: i32
