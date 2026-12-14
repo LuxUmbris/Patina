@@ -1,4 +1,4 @@
 [package]
+edition = "2026"
 name = "patina_std"
 version = "0.1.0"
-edition = "2024"

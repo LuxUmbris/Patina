@@ -11,9 +11,11 @@ ensures: out == 0,
 }
 
 fn divide(x: i32, y: i32) -> result: i32 
-requires: y != wrap_zero(),
+requires: 
+y != wrap_zero(),
+x != -2147483648,
 {
-    x // just for testing because division isn't implemented yet
+    x / y // just for testing because division isn't implemented yet
 }
 
 fn get_some() -> out: i32

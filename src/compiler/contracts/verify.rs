@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::essential::StableVec;
 
 use crate::compiler::{
@@ -7,17 +9,58 @@ use crate::compiler::{
 
 use super::{
     domain::{Domain, float_rank, reverse},
-    spec::Subject,
+    spec::{Predicate, Subject, Test},
 };
 
-type Test = (Comparison, Operand, Operand);
+#[derive(Clone, Copy)]
+enum Input {
+    Value(Operand),
+    Rank(i64),
+}
+
+#[derive(Clone, Copy)]
+struct Relation {
+    lhs: Input,
+    op: Comparison,
+    rhs: Input,
+    taken: bool,
+}
+
+impl Relation {
+    fn instantiate(test: Test, params: &[Operand], result: Option<Operand>) -> Self {
+        let input = |subject| match subject {
+            Subject::Parameter(id) => Input::Value(params[id]),
+            Subject::Result => Input::Value(result.expect("postcondition has a result")),
+            Subject::Constant(n) => Input::Rank(n),
+        };
+        Self {
+            lhs: input(test.subject),
+            op: test.op,
+            rhs: input(test.bound),
+            taken: test.taken,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Identity {
+    Snapshot(usize),
+    Rank(i64),
+}
+
+type RelationKey = (Identity, Comparison, Identity, bool);
 
 pub(in crate::compiler) fn verify(program: &Module) -> Result<(), LocatedDiagnostic> {
     let functions = &program.functions;
-    if functions
-        .iter()
-        .all(|f| f.contract.requires.is_empty() && f.contract.ensures.is_empty())
-    {
+    if functions.iter().all(|f| {
+        f.contract.requires.is_empty()
+            && f.contract.ensures.is_empty()
+            && !f
+                .blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .any(|instruction| matches!(instruction, Instruction::DivideI32(..)))
+    }) {
         return Ok(());
     }
     let calls = |f: &Function| {
@@ -117,9 +160,133 @@ impl Fact {
 struct State {
     values: Vec<Option<Fact>>,
     locals: Vec<Option<Fact>>,
+    relations: HashSet<RelationKey>,
 }
 
 impl State {
+    fn input_fact(&self, input: Input) -> Fact {
+        match input {
+            Input::Value(operand) => self.fact(operand),
+            Input::Rank(rank) => Fact::known(rank),
+        }
+    }
+
+    fn relation_key(&self, relation: Relation) -> Option<RelationKey> {
+        let identity = |input| {
+            let fact = self.input_fact(input);
+            fact.origin
+                .map(Identity::Snapshot)
+                .or_else(|| fact.domain.singleton().map(Identity::Rank))
+        };
+        let (lhs, rhs) = (identity(relation.lhs)?, identity(relation.rhs)?);
+        let op = relation.op;
+        Some(if lhs <= rhs {
+            (lhs, op, rhs, relation.taken)
+        } else {
+            (rhs, reverse(op), lhs, relation.taken)
+        })
+    }
+
+    fn proves(&self, relation: Relation) -> bool {
+        let left = self.input_fact(relation.lhs);
+        let right = self.input_fact(relation.rhs);
+        if left.origin.is_some()
+            && left.origin == right.origin
+            && let Some(outcome) = left.domain.self_comparison(relation.op)
+        {
+            return outcome == relation.taken;
+        }
+        let (left, right) = (left.domain, right.domain);
+        let bound = if let Some(n) = right.singleton() {
+            Some((left, relation.op, n))
+        } else {
+            left.singleton().map(|n| (right, reverse(relation.op), n))
+        };
+        bound.is_some_and(|(domain, op, n)| domain.restricted(op, n, !relation.taken).is_none())
+            || self
+                .relation_key(relation)
+                .is_some_and(|key| self.relations.contains(&key))
+    }
+
+    fn proves_predicate(
+        &self,
+        predicate: &Predicate,
+        params: &[Operand],
+        result: Option<Operand>,
+    ) -> bool {
+        match predicate {
+            Predicate::Test(test) => self.proves(Relation::instantiate(*test, params, result)),
+            Predicate::And(values) => values
+                .iter()
+                .all(|value| self.proves_predicate(value, params, result)),
+            Predicate::Or(values) => values
+                .iter()
+                .any(|value| self.proves_predicate(value, params, result)),
+        }
+    }
+
+    fn assume(&mut self, relation: Relation) -> Option<()> {
+        let Relation {
+            lhs,
+            op,
+            rhs,
+            taken,
+        } = relation;
+        if self.proves(Relation {
+            taken: !taken,
+            ..relation
+        }) {
+            return None;
+        }
+        if let (Input::Value(operand), Some(n)) = (lhs, self.input_fact(rhs).domain.singleton()) {
+            self.refine(operand, op, n, taken)?;
+        }
+        if let (Input::Value(operand), Some(n)) = (rhs, self.input_fact(lhs).domain.singleton()) {
+            self.refine(operand, reverse(op), n, taken)?;
+        }
+        if let Some(key) = self.relation_key(relation) {
+            self.relations.insert(key);
+        }
+        Some(())
+    }
+
+    fn assume_predicate(
+        &mut self,
+        predicate: &Predicate,
+        params: &[Operand],
+        result: Option<Operand>,
+        budget: &mut usize,
+    ) -> Option<()> {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 {
+            return Some(());
+        }
+        match predicate {
+            Predicate::Test(test) => self.assume(Relation::instantiate(*test, params, result)),
+            Predicate::And(values) => {
+                for value in values {
+                    self.assume_predicate(value, params, result, budget)?;
+                }
+                Some(())
+            }
+            Predicate::Or(values) => {
+                let mut alternatives: Option<Self> = None;
+                for value in values {
+                    let mut branch = self.clone();
+                    if branch
+                        .assume_predicate(value, params, result, budget)
+                        .is_some()
+                    {
+                        branch.merge_into(&mut alternatives);
+                    }
+                }
+                let alternatives = alternatives?;
+                *self = alternatives;
+                Some(())
+            }
+        }
+    }
+
     fn fact(&self, operand: Operand) -> Fact {
         match operand {
             Operand::Unit => Fact::known(0),
@@ -155,17 +322,15 @@ impl State {
         &mut self,
         condition: Operand,
         taken: bool,
-        comparisons: &[Option<Test>],
+        comparisons: &[Option<Relation>],
     ) -> Option<()> {
         let origin = self.fact(condition).origin;
         self.refine(condition, Comparison::Eq, i64::from(taken), true)?;
-        if let Some((op, lhs, rhs)) = origin.and_then(|id| comparisons[id]) {
-            if let Some(n) = self.fact(rhs).domain.singleton() {
-                self.refine(lhs, op, n, taken)?;
-            }
-            if let Some(n) = self.fact(lhs).domain.singleton() {
-                self.refine(rhs, reverse(op), n, taken)?;
-            }
+        if let Some(relation) = origin.and_then(|id| comparisons[id]) {
+            self.assume(Relation {
+                taken: taken == relation.taken,
+                ..relation
+            })?;
         }
         Some(())
     }
@@ -175,6 +340,7 @@ impl State {
             *incoming = Some(self);
             return;
         };
+        other.relations.retain(|key| self.relations.contains(key));
         for (left, right) in other
             .values
             .iter_mut()
@@ -201,20 +367,20 @@ fn check_function(
     let mut entry = State {
         values: vec![None; function.value_count],
         locals: vec![None; function.locals.len()],
+        relations: HashSet::new(),
     };
+    let params: Vec<_> = (0..function.params.len())
+        .map(|id| Operand::Value(ValueId(id)))
+        .collect();
     for (id, &ty) in function.params.iter().enumerate() {
         entry.values[id] = Some(Fact::defined(ValueId(id), Domain::any(ty)));
     }
     for clause in &function.contract.requires {
-        let test = clause.test;
-        let ok = match test.subject {
-            Subject::Parameter(id) => entry
-                .refine(Operand::Value(ValueId(id)), test.op, test.bound, test.taken)
-                .is_some(),
-            Subject::Constant(n) => test.proved_by(&Domain::constant(n)),
-            Subject::Result => unreachable!(),
-        };
-        if !ok {
+        let mut budget = 512;
+        if entry
+            .assume_predicate(&clause.predicate, &params, None, &mut budget)
+            .is_none()
+        {
             return Err(Diagnostic::new(
                 clause.span.clone(),
                 format!("contradictory `requires` clauses of `{}`", function.name),
@@ -257,10 +423,38 @@ fn check_function(
                         Domain::any(Ty::Bool)
                     };
                     state.values[id.0] = Some(Fact::defined(*id, domain));
-                    comparisons[id.0] = Some((*op, *lhs, *rhs));
+                    comparisons[id.0] = Some(Relation {
+                        lhs: Input::Value(*lhs),
+                        op: *op,
+                        rhs: Input::Value(*rhs),
+                        taken: true,
+                    });
                 }
                 Instruction::DivideF32(id, _, _) => {
                     state.values[id.0] = Some(Fact::defined(*id, Domain::any(Ty::F32)));
+                }
+                Instruction::DivideI32(id, lhs, rhs, span) => {
+                    let dividend = state.fact(*lhs).domain;
+                    let divisor = state.fact(*rhs).domain;
+                    if !divisor.proves(Comparison::Ne, 0) {
+                        return Err(Diagnostic::new(
+                            span.clone(),
+                            "cannot prove `i32` divisor is nonzero",
+                        ));
+                    }
+                    if !divisor.proves(Comparison::Ne, -1)
+                        && !dividend.proves(Comparison::Ne, i64::from(i32::MIN))
+                    {
+                        return Err(Diagnostic::new(
+                            span.clone(),
+                            "cannot prove `i32` division will not overflow (`-2147483648 / -1`)",
+                        ));
+                    }
+                    let result = match (dividend.singleton(), divisor.singleton()) {
+                        (Some(n), Some(d)) => Domain::constant(n / d),
+                        _ => Domain::any(Ty::I32),
+                    };
+                    state.values[id.0] = Some(Fact::defined(*id, result));
                 }
                 Instruction::Call(result, Callee::CImport(_), _, _) => {
                     // Foreign code provides no verified summary; each call is a fresh value.
@@ -271,12 +465,7 @@ fn check_function(
                 Instruction::Call(result, Callee::Defined(callee), args, span) => {
                     let target = &functions[*callee];
                     for clause in &target.contract.requires {
-                        let domain = match clause.test.subject {
-                            Subject::Parameter(id) => state.fact(args[id]).domain,
-                            Subject::Constant(n) => Domain::constant(n),
-                            Subject::Result => unreachable!(),
-                        };
-                        if !clause.test.proved_by(&domain) {
+                        if !state.proves_predicate(&clause.predicate, args, None) {
                             return Err(Diagnostic::new(
                                 span.clone(),
                                 format!(
@@ -287,6 +476,10 @@ fn check_function(
                         }
                     }
                     if let Some((id, ty)) = result {
+                        comparisons[id.0] = target
+                            .contract
+                            .predicate
+                            .map(|test| Relation::instantiate(test, args, None));
                         let domain = if target.contract.ensures.is_empty() {
                             Domain::any(*ty)
                         } else {
@@ -324,14 +517,8 @@ fn check_function(
                 state.merge_into(&mut incoming[target.0]);
             }
             Terminator::Return(operand, ref span) => {
-                let result = state.fact(operand).domain;
                 for clause in &function.contract.ensures {
-                    let holds = match clause.test.subject {
-                        Subject::Result => clause.test.proved_by(&result),
-                        Subject::Constant(n) => clause.test.proved_by(&Domain::constant(n)),
-                        Subject::Parameter(_) => unreachable!(),
-                    };
-                    if !holds {
+                    if !state.proves_predicate(&clause.predicate, &[], Some(operand)) {
                         return Err(Diagnostic::new(
                             span.as_ref().unwrap_or(&clause.span).clone(),
                             format!("cannot prove `ensures` of `{}` at return", function.name),
@@ -344,15 +531,7 @@ fn check_function(
 
     let mut summary = Domain::any(function.result);
     for clause in &function.contract.ensures {
-        let test = clause.test;
-        let restricted = match test.subject {
-            Subject::Constant(n) => test
-                .proved_by(&Domain::constant(n))
-                .then(|| summary.clone()),
-            Subject::Result => summary.restricted(test.op, test.bound, test.taken),
-            Subject::Parameter(_) => unreachable!(),
-        };
-        summary = restricted.ok_or_else(|| {
+        summary = restrict_predicate(summary, &clause.predicate).ok_or_else(|| {
             Diagnostic::new(
                 clause.span.clone(),
                 format!("contradictory `ensures` clauses of `{}`", function.name),
@@ -360,6 +539,48 @@ fn check_function(
         })?;
     }
     Ok(summary)
+}
+
+fn restrict_predicate(mut domain: Domain, predicate: &Predicate) -> Option<Domain> {
+    match predicate {
+        Predicate::Test(test) => match (test.subject, test.bound) {
+            (Subject::Constant(n), Subject::Constant(bound)) => Domain::constant(n)
+                .restricted(test.op, bound, test.taken)
+                .map(|_| domain),
+            (Subject::Result, Subject::Constant(bound)) => {
+                domain.restricted(test.op, bound, test.taken)
+            }
+            (Subject::Constant(n), Subject::Result) => {
+                domain.restricted(reverse(test.op), n, test.taken)
+            }
+            (Subject::Result, Subject::Result) => {
+                let valid = Domain::any(Ty::F32).self_comparison(test.op);
+                valid
+                    .is_some_and(|value| value == test.taken)
+                    .then_some(domain)
+            }
+            _ => unreachable!("resolved postcondition operands"),
+        },
+        Predicate::And(values) => {
+            for value in values {
+                domain = restrict_predicate(domain, value)?;
+            }
+            Some(domain)
+        }
+        Predicate::Or(values) => {
+            let mut alternatives: Option<Domain> = None;
+            for value in values {
+                if let Some(branch) = restrict_predicate(domain.clone(), value) {
+                    if let Some(joined) = &mut alternatives {
+                        joined.join(branch);
+                    } else {
+                        alternatives = Some(branch);
+                    }
+                }
+            }
+            alternatives
+        }
+    }
 }
 
 fn comparison(domain: &Domain, op: Comparison, n: i64) -> Domain {

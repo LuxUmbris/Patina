@@ -14,10 +14,11 @@ use ast::{Comparison, Expr, ExprKind, Span};
 pub(in crate::compiler) struct Contract {
     pub(super) requires: Vec<Clause>,
     pub(super) ensures: Vec<Clause>,
+    pub(super) predicate: Option<Test>,
 }
 
 pub(super) struct Clause {
-    pub test: Test,
+    pub predicate: Predicate,
     pub span: Span,
 }
 
@@ -25,15 +26,50 @@ pub(super) struct Clause {
 pub(super) struct Test {
     pub subject: Subject,
     pub op: Comparison,
-    pub bound: i64,
+    pub bound: Subject,
     pub taken: bool,
 }
 
-impl Test {
-    pub fn proved_by(self, domain: &Domain) -> bool {
-        domain
-            .restricted(self.op, self.bound, !self.taken)
-            .is_none()
+#[derive(Clone)]
+pub(super) enum Predicate {
+    Test(Test),
+    And(Vec<Predicate>),
+    Or(Vec<Predicate>),
+}
+
+impl Predicate {
+    pub(super) fn and(values: Vec<Self>) -> Self {
+        Self::combine(values, true)
+    }
+
+    pub(super) fn or(values: Vec<Self>) -> Self {
+        Self::combine(values, false)
+    }
+
+    fn combine(values: Vec<Self>, and: bool) -> Self {
+        let mut combined = Vec::new();
+        for value in values {
+            match (and, value) {
+                (true, Self::And(nested)) | (false, Self::Or(nested)) => combined.extend(nested),
+                (_, value) => combined.push(value),
+            }
+        }
+        if and {
+            Self::And(combined)
+        } else {
+            Self::Or(combined)
+        }
+    }
+
+    pub(super) fn negate(self) -> Self {
+        match self {
+            Self::Test(mut test) => {
+                test.taken = !test.taken;
+                Self::Test(test)
+            }
+            Self::And(values) => Self::or(values.into_iter().map(Self::negate).collect()),
+            Self::Or(values) => Self::and(values.into_iter().map(Self::negate).collect()),
+        }
     }
 }
 
@@ -44,10 +80,10 @@ pub(super) enum Subject {
     Constant(i64),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Term {
     Atom(Subject, Ty),
-    Predicate(Test),
+    Predicate(Predicate),
 }
 
 impl Term {
@@ -60,34 +96,51 @@ impl Term {
         Self::Atom(Subject::Constant(rank), value.ty())
     }
 
-    pub fn ty(self) -> Ty {
+    pub fn ty(&self) -> Ty {
         match self {
-            Self::Atom(_, ty) => ty,
+            Self::Atom(_, ty) => *ty,
             Self::Predicate(_) => Ty::Bool,
         }
     }
 
-    fn test(self) -> Option<Test> {
+    pub(super) fn test(self) -> Option<Predicate> {
         match self {
-            Self::Predicate(test) => Some(test),
-            Self::Atom(subject, Ty::Bool) => Some(Test {
+            Self::Predicate(predicate) => Some(predicate),
+            Self::Atom(subject, Ty::Bool) => Some(Predicate::Test(Test {
                 subject,
                 op: Comparison::Eq,
-                bound: 1,
+                bound: Subject::Constant(1),
                 taken: true,
-            }),
+            })),
             _ => None,
         }
     }
 
     pub fn compare(op: Comparison, lhs: Self, rhs: Self) -> Option<Self> {
         use Subject::Constant;
-        use Term::{Atom, Predicate};
+        use Term::Atom;
         if lhs.ty() != rhs.ty()
             || lhs.ty() == Ty::Unit
             || (lhs.ty() == Ty::Bool && !matches!(op, Comparison::Eq | Comparison::Ne))
         {
             return None;
+        }
+        if lhs.ty() == Ty::Bool {
+            let left = lhs.test()?;
+            let right = rhs.test()?;
+            let not_left = left.clone().negate();
+            let not_right = right.clone().negate();
+            return Some(Self::Predicate(match op {
+                Comparison::Eq => Predicate::or(vec![
+                    Predicate::and(vec![left.clone(), right]),
+                    Predicate::and(vec![not_left, not_right]),
+                ]),
+                Comparison::Ne => Predicate::or(vec![
+                    Predicate::and(vec![left, not_right]),
+                    Predicate::and(vec![not_left, right]),
+                ]),
+                _ => return None,
+            }));
         }
         let (subject, op, bound) = match (lhs, rhs) {
             (Atom(Constant(left), _), Atom(Constant(right), _)) => {
@@ -95,26 +148,21 @@ impl Term {
                     Domain::constant(left).proves(op, right),
                 )));
             }
-            (Atom(subject, _), Atom(Constant(n), _)) => (subject, op, n),
-            (Atom(Constant(n), _), Atom(subject, _)) => (subject, reverse(op), n),
-            (Predicate(mut test), Atom(Constant(n), _))
-            | (Atom(Constant(n), _), Predicate(mut test)) => {
-                // Keep negative floating-point comparisons unordered-aware.
-                test.taken ^= (n == 0) == matches!(op, Comparison::Eq);
-                return Some(Predicate(test));
-            }
+            (Atom(Constant(n), _), Atom(subject, _)) => (subject, reverse(op), Constant(n)),
+            (Atom(subject, _), Atom(bound, _)) => (subject, op, bound),
             _ => return None,
         };
-        Some(Predicate(Test {
+        Some(Self::Predicate(Predicate::Test(Test {
             subject,
             op,
             bound,
             taken: true,
-        }))
+        })))
     }
 }
 
 pub(in crate::compiler) fn resolve(
+    id: usize,
     item: &ast::Function,
     function: &hir::Function,
     functions: &[hir::Function],
@@ -127,12 +175,12 @@ pub(in crate::compiler) fn resolve(
             .map(|expr| {
                 let mut normalizer =
                     Normalizer::new(item, function, functions, &constant, &callee, post);
-                let test = normalizer
+                let predicate = normalizer
                     .term(expr)?
                     .test()
                     .ok_or_else(|| reject(&expr.span, post))?;
                 Ok(Clause {
-                    test,
+                    predicate,
                     span: expr.span.clone(),
                 })
             })
@@ -141,6 +189,8 @@ pub(in crate::compiler) fn resolve(
     Ok(Contract {
         requires: clauses(&item.requires, false)?,
         ensures: clauses(&item.ensures, true)?,
+        predicate: Normalizer::new(item, function, functions, &constant, &callee, false)
+            .predicate(id),
     })
 }
 
@@ -165,7 +215,7 @@ pub(super) fn reject(span: &Span, post: bool) -> Diagnostic {
     Diagnostic::new(
         span.clone(),
         format!(
-            "contract predicates must compare {subject} with a scalar literal or constant, or be boolean atoms"
+            "contract predicates must reduce to scalar comparisons involving {subject}, or to boolean atoms"
         ),
     )
 }

@@ -1,5 +1,6 @@
 use super::{
-    Block, BorrowKind, Comparison, Expr, ExprKind, ItemPath, MatchArm, Parser, PathRoot, Pattern,
+    Block, BorrowKind, Comparison, Expr, ExprKind, ItemPath, Logical, MatchArm, Parser, PathRoot,
+    Pattern,
 };
 use crate::compiler::{
     error::Diagnostic,
@@ -8,14 +9,14 @@ use crate::compiler::{
 
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Result<Expr, Diagnostic> {
-        if self.depth == 128 {
+        if self.depth == 256 {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;
         let result = if let Some(keyword) = self.take(T::Keyword(K::Return)) {
             self.return_expression(keyword)
         } else {
-            self.comparison()
+            self.logical_or()
         };
         self.depth -= 1;
         result
@@ -33,6 +34,41 @@ impl Parser<'_> {
             span: keyword.start..end,
             kind: ExprKind::Return(value),
         })
+    }
+
+    fn logical_or(&mut self) -> Result<Expr, Diagnostic> {
+        self.logical_chain(Logical::Or, O::LogicalOr, Self::logical_and)
+    }
+
+    fn logical_and(&mut self) -> Result<Expr, Diagnostic> {
+        self.logical_chain(Logical::And, O::LogicalAnd, Self::comparison)
+    }
+
+    fn logical_chain(
+        &mut self,
+        kind: Logical,
+        token: O,
+        operand: fn(&mut Self) -> Result<Expr, Diagnostic>,
+    ) -> Result<Expr, Diagnostic> {
+        let first = operand(self)?;
+        let token = T::Operator(token);
+        if self.peek() != Some(&token) {
+            return Ok(first);
+        }
+        let start = first.span.start;
+        let mut values = vec![first];
+        loop {
+            self.next();
+            let next = operand(self)?;
+            let end = next.span.end;
+            values.push(next);
+            if self.peek() != Some(&token) {
+                return Ok(Expr {
+                    span: start..end,
+                    kind: ExprKind::Logical(kind, values),
+                });
+            }
+        }
     }
 
     fn comparison(&mut self) -> Result<Expr, Diagnostic> {
@@ -73,6 +109,19 @@ impl Parser<'_> {
     fn atom(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.span().start;
         let kind = match self.peek() {
+            Some(T::Operator(O::LogicalNot)) => {
+                let operator = self.next();
+                let value = self.atom()?;
+                let end = value.span.end;
+                let false_value = Expr {
+                    kind: ExprKind::Bool(false),
+                    span: operator.clone(),
+                };
+                return Ok(Expr {
+                    kind: ExprKind::Compare(Comparison::Eq, Box::new(value), Box::new(false_value)),
+                    span: operator.start..end,
+                });
+            }
             Some(T::Operator(O::BitwiseAnd | O::Asterisk)) => {
                 let borrow = self.peek() == Some(&T::Operator(O::BitwiseAnd));
                 self.next();

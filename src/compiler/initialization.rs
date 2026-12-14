@@ -19,7 +19,7 @@ struct PlaceState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Loans {
     Shared(usize),
-    Mutable,
+    Exclusive(usize),
 }
 
 pub(super) fn check(program: &Module) -> Result<(), LocatedDiagnostic> {
@@ -58,20 +58,24 @@ fn check_function(function: &Function) -> Result<(), Diagnostic> {
                         ));
                     }
                     match access.loan {
-                        None if slot.loans == Loans::Mutable => {
+                        None if matches!(slot.loans, Loans::Exclusive(_)) => {
                             return Err(Diagnostic::new(
                                 span.clone(),
                                 format!("cannot read `{name}` while it is mutably borrowed"),
                             ));
                         }
-                        Some(BorrowKind::Mutable) => assert_eq!(slot.loans, Loans::Mutable),
-                        Some(BorrowKind::Shared) => {
-                            assert!(matches!(slot.loans, Loans::Shared(n) if n != 0))
+                        Some(loan) if matches!(slot.loans, Loans::Exclusive(active) if active != loan.id) =>
+                        {
+                            return Err(Diagnostic::new(
+                                span.clone(),
+                                format!("cannot access `{name}` through a suspended loan"),
+                            ));
                         }
-                        None => {}
+                        _ => {}
                     }
                 }
-                Instruction::Borrow(place, kind, span) => {
+                Instruction::Borrow(source, loan, span) => {
+                    let place = source.place;
                     let slot = &mut state[place.0];
                     let name = &function.locals[place.0].name;
                     if slot.init != Init::Always {
@@ -80,15 +84,25 @@ fn check_function(function: &Function) -> Result<(), Diagnostic> {
                             format!("binding `{name}` may be uninitialized"),
                         ));
                     }
-                    slot.loans = match (slot.loans, kind) {
-                        (Loans::Mutable, _) => {
+                    if let Some(parent) = source.loan {
+                        if slot.loans != Loans::Exclusive(parent.id) {
+                            return Err(Diagnostic::new(
+                                span.clone(),
+                                format!("cannot reborrow `{name}` through a suspended loan"),
+                            ));
+                        }
+                        slot.loans = Loans::Exclusive(loan.id);
+                        continue;
+                    }
+                    slot.loans = match (slot.loans, loan.kind) {
+                        (Loans::Exclusive(_), _) => {
                             return Err(Diagnostic::new(
                                 span.clone(),
                                 format!("cannot borrow `{name}` while it is mutably borrowed"),
                             ));
                         }
                         (Loans::Shared(n), BorrowKind::Shared) => Loans::Shared(n + 1),
-                        (Loans::Shared(0), BorrowKind::Mutable) => Loans::Mutable,
+                        (Loans::Shared(0), BorrowKind::Mutable) => Loans::Exclusive(loan.id),
                         (Loans::Shared(_), BorrowKind::Mutable) => {
                             return Err(Diagnostic::new(
                                 span.clone(),
@@ -99,26 +113,35 @@ fn check_function(function: &Function) -> Result<(), Diagnostic> {
                         }
                     };
                 }
-                Instruction::EndBorrow(place, kind) => {
-                    let loans = &mut state[place.0].loans;
-                    *loans = match (*loans, kind) {
-                        (Loans::Mutable, BorrowKind::Mutable) => Loans::Shared(0),
-                        (Loans::Shared(n), BorrowKind::Shared) if n != 0 => Loans::Shared(n - 1),
+                Instruction::EndBorrow(source, loan) => {
+                    let loans = &mut state[source.place.0].loans;
+                    *loans = match (*loans, source.loan) {
+                        (Loans::Exclusive(id), parent) if id == loan.id => {
+                            parent.map_or(Loans::Shared(0), |p| Loans::Exclusive(p.id))
+                        }
+                        (Loans::Shared(n), None) if n != 0 && loan.kind == BorrowKind::Shared => {
+                            Loans::Shared(n - 1)
+                        }
                         _ => unreachable!("loan end must match an active loan"),
                     };
                 }
                 Instruction::Store(access, _, span) => {
                     let local = &function.locals[access.place.0];
                     let slot = &mut state[access.place.0];
-                    if access.loan == Some(BorrowKind::Mutable) {
-                        assert_eq!(slot.loans, Loans::Mutable);
+                    if let Some(loan) = access.loan {
+                        if slot.loans != Loans::Exclusive(loan.id) {
+                            return Err(Diagnostic::new(
+                                span.clone(),
+                                format!("cannot access `{}` through a suspended loan", local.name),
+                            ));
+                        }
                     } else {
                         assert!(
                             access.loan.is_none(),
                             "shared loans never grant write access"
                         );
                         let conflict = match slot.loans {
-                            Loans::Mutable => Some("mutably borrowed"),
+                            Loans::Exclusive(_) => Some("mutably borrowed"),
                             Loans::Shared(0) => None,
                             Loans::Shared(_) => Some("shared-borrowed"),
                         };

@@ -1,0 +1,43 @@
+use crate::option::Option;
+
+pub fn div_i32_checked(lhs: i32, rhs: i32) -> Option<i32> {
+    if rhs == 0 || (lhs == -2147483648_i32 && rhs == -1_i32) {
+        return Option::None;
+    }
+
+    let negative = (lhs < 0) ^ (rhs < 0);
+
+    let dividend: u32 = if lhs < 0 {
+        (0_u32).wrapping_sub(lhs as u32)
+    } else {
+        lhs as u32
+    };
+
+    let divisor: u32 = if rhs < 0 {
+        (0_u32).wrapping_sub(rhs as u32)
+    } else {
+        rhs as u32
+    };
+
+    let mut quotient: u32 = 0;
+    let mut remainder: u32 = 0;
+    let mut bit: u32 = 32;
+
+    while bit > 0 {
+        bit -= 1;
+        remainder = (remainder << 1) | ((dividend >> bit) & 1);
+        if remainder >= divisor {
+            remainder -= divisor;
+            quotient |= 1_u32 << bit;
+        }
+    }
+
+    let mag = quotient as i32;
+    let res = if negative {
+        (0_i32).wrapping_sub(mag)
+    } else {
+        mag
+    };
+
+    Option::Some(res)
+}

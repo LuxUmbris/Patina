@@ -1,3 +1,8 @@
+use crate::consts::BLUE;
+use crate::consts::BOLD;
+use crate::consts::RED;
+use crate::consts::RESET;
+
 use super::tokenizer::Token;
 use std::error::Error;
 use std::{fmt, ops::Range};
@@ -159,13 +164,17 @@ impl SourcePreview {
             text,
         } = self;
         let gutter = line.ilog10() as usize + 1;
-        writeln!(f, "{level}{code}: {message}")?;
-        writeln!(f, "{:gutter$}--> {file}:{line}:{column}", "")?;
-        writeln!(f, "{:gutter$} |", "")?;
-        writeln!(f, "{line:>gutter$} | {text}")?;
+        writeln!(f, "{RED}{BOLD}{level}{code}{RESET}: {message}")?;
+        writeln!(
+            f,
+            "{:gutter$}{BLUE}{BOLD}--> {RESET}{file}:{line}:{column}",
+            ""
+        )?;
+        writeln!(f, "{:gutter$}{BLUE}{BOLD} |{RESET}", "")?;
+        writeln!(f, "{BLUE}{BOLD}{line:>gutter$} |{RESET} {text}")?;
         write!(
             f,
-            "{:gutter$} | {:caret_start$}{:^<caret_width$}",
+            "{:gutter$}{BLUE}{BOLD} |{RED} {:caret_start$}{:^<caret_width$}{RESET}",
             "", "", ""
         )
     }

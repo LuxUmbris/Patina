@@ -1,0 +1,24 @@
+#[lang = "sized"]
+pub trait Sized {}
+
+#[lang = "copy"]
+pub trait Copy {}
+
+#[lang = "freeze"]
+pub unsafe trait Freeze {}
+
+#[lang = "unpin"]
+pub auto trait Unpin {}
+
+#[lang = "phantom_data"]
+pub struct PhantomData<T: ?Sized>;
+
+impl Copy for bool {}
+impl Copy for u8 {}
+impl Copy for u32 {}
+impl Copy for usize {}
+impl Copy for i32 {}
+impl Copy for f32 {}
+impl<T: ?Sized> Copy for *const T {}
+impl<T: ?Sized> Copy for *mut T {}
+impl<T: ?Sized> Copy for &T {}

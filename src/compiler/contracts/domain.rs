@@ -48,6 +48,16 @@ impl Domain {
         }
     }
 
+    pub(super) fn self_comparison(&self, op: Comparison) -> Option<bool> {
+        use Comparison::*;
+        match op {
+            Lt | Gt => Some(false),
+            _ if !self.nan => Some(op != Ne),
+            _ if self.intervals.is_empty() => Some(op == Ne),
+            _ => None,
+        }
+    }
+
     pub(super) fn restricted(&self, op: Comparison, n: i64, taken: bool) -> Option<Self> {
         use Comparison::*;
         // `NaN <= n` and `NaN > n` are both false, so negate only the ordered part.

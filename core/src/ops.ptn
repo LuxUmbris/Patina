@@ -1,0 +1,44 @@
+use payload::instrinsics::div_i32_checked;
+use payload::option::Option;
+
+pub trait SafeDiv<Rhs = Self> {
+    type Output;
+    fn safe_div(self, rhs: Rhs) -> Option<Self::Output>;
+}
+
+impl SafeDiv for i32 {
+    type Output = i32;
+    #[inline(always)]
+    fn safe_div(self, rhs: i32) -> Option<i32> {
+        div_i32_checked(self, rhs)
+    }
+}
+
+#[lang = "div"]
+pub trait Div<Rhs = Self> {
+    type Output;
+    fn div(self, rhs: Rhs) -> Self::Output;
+}
+
+impl Div for i32 {
+    type Output = i32;
+    #[inline(always)]
+    fn div(self, rhs: i32) -> i32
+    requires: rhs != 0,
+    {
+        match self.safe_div(rhs) {
+            Option::Some(val) => val,
+            Option::None => unreachable!(),
+        }
+    }
+}
+
+impl Div for f32 {
+    type Output = f32;
+    #[inline(always)]
+    fn div(self, rhs: f32) -> f32 
+    requires: rhs != 0,
+    {
+        self / rhs
+    }
+}

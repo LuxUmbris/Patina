@@ -4,7 +4,7 @@ use crate::compiler::{
     parser as ast,
 };
 
-use super::spec::{Subject, Term, coerce_float_bound, reject};
+use super::spec::{Predicate, Subject, Term, Test, coerce_float_bound, reject};
 
 pub(super) struct Normalizer<'a, Constant, Resolve> {
     item: &'a ast::Function,
@@ -49,6 +49,27 @@ where
             .map_or("result", |name| &name.text)
     }
 
+    pub fn predicate(&mut self, id: usize) -> Option<Test> {
+        if self.function.result != Ty::Bool {
+            return None;
+        }
+        let span = &self.item.name.span;
+        self.eligible(Callee::Defined(id), span).ok()?;
+        let args: Vec<_> = self
+            .function
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, &ty)| Term::Atom(Subject::Parameter(index), ty))
+            .collect();
+        let predicate = self.call(id, &args, span).ok()?.test()?;
+        let Predicate::Test(test) = predicate else {
+            return None;
+        };
+        // This is provenance for a tested result, not a return-value summary.
+        matches!(test.subject, Subject::Parameter(_)).then_some(test)
+    }
+
     fn step(&mut self, span: &ast::Span) -> Result<(), Diagnostic> {
         // Bound both expansion work and stack depth, including repeated calls in a DAG.
         self.fuel = self.fuel.checked_sub(1).ok_or_else(|| {
@@ -81,6 +102,20 @@ where
                 }
                 return Term::compare(*op, left, right)
                     .ok_or_else(|| reject(&expr.span, self.post));
+            }
+            ExprKind::Logical(op, values) => {
+                let mut predicates = Vec::with_capacity(values.len());
+                for value in values {
+                    predicates.push(
+                        self.term(value)?
+                            .test()
+                            .ok_or_else(|| reject(&value.span, self.post))?,
+                    );
+                }
+                Ok(Term::Predicate(match op {
+                    ast::Logical::And => Predicate::and(predicates),
+                    ast::Logical::Or => Predicate::or(predicates),
+                }))
             }
             ExprKind::Call(path, args) => {
                 if !path.qualified {
@@ -234,7 +269,7 @@ where
             I32(n) => Ok(Term::scalar(Scalar::I32(*n))),
             F32(n) => Ok(Term::scalar(Scalar::F32(*n))),
             Bool(b) => Ok(Term::scalar(Scalar::Bool(*b))),
-            Parameter(id) => Ok(args[*id]),
+            Parameter(id) => Ok(args[*id].clone()),
             Block(block) => self.body(block, args, span),
             Compare(op, lhs, rhs) => {
                 let lhs = self.value(lhs, args, span)?;
@@ -257,7 +292,7 @@ where
                     _ => {
                         let yes = self.body(yes, args, span)?;
                         let no = self.body(no, args, span)?;
-                        match (yes, no) {
+                        match (yes.clone(), no) {
                             (
                                 Term::Atom(Subject::Constant(a), Ty::Bool),
                                 Term::Atom(Subject::Constant(b), Ty::Bool),
@@ -265,7 +300,7 @@ where
                                 if a == b {
                                     Ok(yes)
                                 } else {
-                                    Term::compare(ast::Comparison::Eq, condition, yes)
+                                    Term::compare(ast::Comparison::Eq, condition, yes.clone())
                                         .ok_or_else(|| self.unsupported(span))
                                 }
                             }

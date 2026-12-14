@@ -232,6 +232,16 @@ fn lower_body<'ctx>(
                         .map_err(build_error)?;
                     values[id.0] = Some(value.into());
                 }
+                Instruction::DivideI32(id, lhs, rhs, _) => {
+                    let value = builder
+                        .build_int_signed_div(
+                            read(*lhs)?.into_int_value(),
+                            read(*rhs)?.into_int_value(),
+                            "divide",
+                        )
+                        .map_err(build_error)?;
+                    values[id.0] = Some(value.into());
+                }
                 Instruction::Call(result, callee, args, _) => {
                     let args = args
                         .iter()

@@ -1,0 +1,4 @@
+[package]
+edition = "2026"
+name = "patina_core"
+version = "0.1.0"

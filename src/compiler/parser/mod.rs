@@ -8,7 +8,7 @@ mod item;
 
 pub(crate) use ast::{
     Block, BorrowKind, CImport, Comparison, ConstDecl, Expr, ExprKind, File, Function, ItemPath,
-    MatchArm, ModuleDecl, Name, PathRoot, Pattern, Span, Statement, TypeSyntax,
+    Logical, MatchArm, ModuleDecl, Name, PathRoot, Pattern, Span, Statement, TypeSyntax,
 };
 
 pub(crate) fn parse(source: &str, tokens: &[Token], rust: bool) -> Result<File, Diagnostic> {

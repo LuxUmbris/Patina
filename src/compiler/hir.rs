@@ -6,7 +6,7 @@ use super::{
     parser as ast,
     source::Sources,
 };
-pub(crate) use ast::{BorrowKind, Comparison};
+pub(crate) use ast::{BorrowKind, Comparison, Logical};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ty {
@@ -120,8 +120,9 @@ pub(crate) enum ExprKind {
         cases: Vec<(MatchLiteral, Expr)>,
         fallback: Box<Expr>,
     },
+    Logical(Logical, Vec<Expr>),
     Compare(Comparison, Box<Expr>, Box<Expr>),
-    Divide(Box<Expr>, Box<Expr>),
+    Divide(Box<Expr>, Box<Expr>, ast::Span),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -307,6 +308,7 @@ pub(super) fn check(sources: &Sources) -> Result<Module, LocatedDiagnostic> {
             calls: Vec::new(),
         };
         let contract = contracts::resolve(
+            id,
             function,
             &functions[id],
             &functions,
@@ -661,7 +663,12 @@ impl<'a, 'program> Checker<'a, 'program> {
                         name,
                     )?;
                     if let Some(ast::Expr {
-                        kind: ast::ExprKind::Borrow { target, kind, through_loan },
+                        kind:
+                            ast::ExprKind::Borrow {
+                                target,
+                                kind,
+                                through_loan,
+                            },
                         span,
                     }) = init
                     {
@@ -671,8 +678,12 @@ impl<'a, 'program> Checker<'a, 'program> {
                                 "a local borrow needs an immutable binding with inferred type",
                             ));
                         }
-                        let (source, ty) = self.borrow_source(target, span, *kind, *through_loan)?;
-                        let loan = Loan { id: self.next_loan, kind: *kind };
+                        let (source, ty) =
+                            self.borrow_source(target, span, *kind, *through_loan)?;
+                        let loan = Loan {
+                            id: self.next_loan,
+                            kind: *kind,
+                        };
                         self.next_loan += 1;
                         self.scopes
                             .last_mut()
@@ -761,19 +772,42 @@ impl<'a, 'program> Checker<'a, 'program> {
         })
     }
 
-    fn borrow_source(&self, name: &ast::Name, span: &ast::Span, kind: BorrowKind, through_loan: bool) -> Result<(Access, Ty), Diagnostic> {
+    fn borrow_source(
+        &self,
+        name: &ast::Name,
+        span: &ast::Span,
+        kind: BorrowKind,
+        through_loan: bool,
+    ) -> Result<(Access, Ty), Diagnostic> {
         if through_loan {
             let (access, ty) = self.dereference(name, span)?;
-            if !matches!(access.loan, Some(Loan { kind: BorrowKind::Mutable, .. })) {
-                return Err(Diagnostic::new(span.clone(), "reborrow requires a mutable parent loan"));
+            if !matches!(
+                access.loan,
+                Some(Loan {
+                    kind: BorrowKind::Mutable,
+                    ..
+                })
+            ) {
+                return Err(Diagnostic::new(
+                    span.clone(),
+                    "reborrow requires a mutable parent loan",
+                ));
             }
             return Ok((access, ty));
         }
-        let Some((Binding::Place(place), ty @ (Ty::Bool | Ty::I32 | Ty::F32))) = self.lookup(&name.text) else {
-            return Err(Diagnostic::new(span.clone(), "a borrow requires a scalar local"));
+        let Some((Binding::Place(place), ty @ (Ty::Bool | Ty::I32 | Ty::F32))) =
+            self.lookup(&name.text)
+        else {
+            return Err(Diagnostic::new(
+                span.clone(),
+                "a borrow requires a scalar local",
+            ));
         };
         if kind == BorrowKind::Mutable && !self.locals[place.0].mutable {
-            return Err(Diagnostic::new(span.clone(), format!("cannot mutably borrow immutable binding `{}`", name.text)));
+            return Err(Diagnostic::new(
+                span.clone(),
+                format!("cannot mutably borrow immutable binding `{}`", name.text),
+            ));
         }
         Ok((Access::direct(place), ty))
     }
@@ -810,7 +844,13 @@ impl<'a, 'program> Checker<'a, 'program> {
             }
             ast::ExprKind::Deref(name) => {
                 let (access, ty) = self.dereference(name, &target.span)?;
-                if matches!(access.loan, Some(Loan { kind: BorrowKind::Shared, .. })) {
+                if matches!(
+                    access.loan,
+                    Some(Loan {
+                        kind: BorrowKind::Shared,
+                        ..
+                    })
+                ) {
                     return Err(Diagnostic::new(
                         target.span.clone(),
                         format!("cannot assign through shared borrow `{}`", name.text),
@@ -1023,6 +1063,20 @@ impl<'a, 'program> Checker<'a, 'program> {
                 (ExprKind::If(Box::new(test), then, other), ty)
             }
             A::Match(subject, arms) => return self.check_match(subject, arms, &input.span),
+            A::Logical(op, values) => {
+                let mut operands = Vec::with_capacity(values.len());
+                for value in values {
+                    let operand = self.expr(value)?;
+                    expect_type(Ty::Bool, operand.ty, &value.span)?;
+                    operands.push(operand);
+                }
+                let ty = if operands[0].ty == Ty::Never {
+                    Ty::Never
+                } else {
+                    Ty::Bool
+                };
+                (ExprKind::Logical(*op, operands), ty)
+            }
             A::Compare(op, lhs, rhs) => {
                 let left = self.expr(lhs)?;
                 let right = self.expr(rhs)?;
@@ -1050,14 +1104,27 @@ impl<'a, 'program> Checker<'a, 'program> {
             A::Divide(lhs, rhs) => {
                 let left = self.expr(lhs)?;
                 let right = self.expr(rhs)?;
-                expect_type(Ty::F32, left.ty, &lhs.span)?;
-                expect_type(Ty::F32, right.ty, &rhs.span)?;
+                let operand_ty = if left.ty == Ty::Never {
+                    right.ty
+                } else {
+                    left.ty
+                };
+                if !matches!(operand_ty, Ty::I32 | Ty::F32 | Ty::Never) {
+                    return Err(Diagnostic::new(
+                        input.span.clone(),
+                        "division requires two `i32` or two `f32` operands",
+                    ));
+                }
+                expect_type(operand_ty, right.ty, &rhs.span)?;
                 let ty = if left.ty == Ty::Never || right.ty == Ty::Never {
                     Ty::Never
                 } else {
-                    Ty::F32
+                    operand_ty
                 };
-                (ExprKind::Divide(Box::new(left), Box::new(right)), ty)
+                (
+                    ExprKind::Divide(Box::new(left), Box::new(right), input.span.clone()),
+                    ty,
+                )
             }
         };
         Ok(Expr { kind, ty })

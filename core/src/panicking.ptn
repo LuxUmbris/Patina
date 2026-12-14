@@ -1,0 +1,4 @@
+#[inline(never)]
+pub fn halt() -> ! {
+    loop {}
+}

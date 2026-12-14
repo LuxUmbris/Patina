@@ -2,7 +2,7 @@ use std::ops::Range;
 
 pub(crate) type Span = Range<usize>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Comparison {
     Eq,
     Ne,
@@ -100,11 +100,18 @@ pub(crate) struct Expr {
 
 pub(crate) enum ExprKind {
     Unit,
-    Integer { value: i128, suffixed: bool },
+    Integer {
+        value: i128,
+        suffixed: bool,
+    },
     Float(f32),
     Bool(bool),
     Local(Name),
-    Borrow { target: Name, kind: BorrowKind, through_loan: bool },
+    Borrow {
+        target: Name,
+        kind: BorrowKind,
+        through_loan: bool,
+    },
     Deref(Name),
     Item(ItemPath),
     Call(ItemPath, Vec<Expr>),
@@ -113,8 +120,15 @@ pub(crate) enum ExprKind {
     Unsafe(Block),
     If(Box<Expr>, Block, Block),
     Match(Box<Expr>, Vec<MatchArm>),
+    Logical(Logical, Vec<Expr>),
     Compare(Comparison, Box<Expr>, Box<Expr>),
     Divide(Box<Expr>, Box<Expr>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Logical {
+    And,
+    Or,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

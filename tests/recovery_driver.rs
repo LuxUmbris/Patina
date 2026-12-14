@@ -974,9 +974,13 @@ fn reborrows_suspend_the_parent_and_preserve_place_identity() {
     let scratch = tempfile::tempdir().unwrap();
     let source = scratch.path().join("main.ptn");
     let bridge = scratch.path().join("bridge.rs");
-    fs::write(&source, "mod bridge;
+    fs::write(
+        &source,
+        "mod bridge;
 fn exact(x: i32) -> i32 requires: x == 42, { x }
-fn main() -> i32 { bridge::update(42) }").unwrap();
+fn main() -> i32 { bridge::update(42) }",
+    )
+    .unwrap();
     let program = "pub fn update(input: i32) -> i32 {
     let mut x = input;
     if x != 42 { return 1; }
@@ -1006,18 +1010,249 @@ fn main() -> i32 { bridge::update(42) }").unwrap();
         assert_eq!(Command::new(app).status().unwrap().code(), Some(42));
     }
     for (before, after, diagnostic, location) in [
-        ("*child = 7;", "*parent = 7;", "cannot access `x` through a suspended loan", "bridge.rs:8:"),
-        ("if *read != 7", "if *parent != 7", "cannot access `x` through a suspended loan", "bridge.rs:13:"),
-        ("if *read != 7", "if x != 7", "cannot read `x` while it is mutably borrowed", "bridge.rs:13:"),
-        ("*child = 7;", "let other = &*parent; *child = 7;", "cannot reborrow `x` through a suspended loan", "bridge.rs:8:"),
-        ("let parent = &mut x;", "let parent = &x;", "reborrow requires a mutable parent loan", "bridge.rs:7:"),
-        ("super::exact(before)", "super::exact(*parent)", "cannot prove `requires` of `exact` at this call", "bridge.rs:17:"),
+        (
+            "*child = 7;",
+            "*parent = 7;",
+            "cannot access `x` through a suspended loan",
+            "bridge.rs:8:",
+        ),
+        (
+            "if *read != 7",
+            "if *parent != 7",
+            "cannot access `x` through a suspended loan",
+            "bridge.rs:13:",
+        ),
+        (
+            "if *read != 7",
+            "if x != 7",
+            "cannot read `x` while it is mutably borrowed",
+            "bridge.rs:13:",
+        ),
+        (
+            "*child = 7;",
+            "let other = &*parent; *child = 7;",
+            "cannot reborrow `x` through a suspended loan",
+            "bridge.rs:8:",
+        ),
+        (
+            "let parent = &mut x;",
+            "let parent = &x;",
+            "reborrow requires a mutable parent loan",
+            "bridge.rs:7:",
+        ),
+        (
+            "super::exact(before)",
+            "super::exact(*parent)",
+            "cannot prove `requires` of `exact` at this call",
+            "bridge.rs:17:",
+        ),
     ] {
         fs::write(&bridge, program.replace(before, after)).unwrap();
         let error = invoke(&["emit", "mir"], &source, Some(&mir), false);
-        assert!(error.contains(diagnostic) && error.contains(location), "{error}");
+        assert!(
+            error.contains(diagnostic) && error.contains(location),
+            "{error}"
+        );
         assert_eq!(fs::read(&mir).unwrap(), previous);
     }
+}
+
+#[test]
+fn pure_relational_predicates_reuse_facts_for_the_same_values() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("main.ptn");
+    let helper = scratch.path().join("helper.rs");
+    fs::write(
+        &helper,
+        "pub fn below(x: i32, y: i32) -> bool { x < y }
+pub fn same(x: i32, y: i32) -> bool { x == y }",
+    )
+    .unwrap();
+    let program = "mod helper;
+fn checked(x: i32, y: i32) -> i32 requires: helper::below(x, y), { 42 }
+fn equal(x: i32, y: i32) requires: helper::same(x, y), {}
+fn route(input: i32, limit: i32) -> i32 {
+    let mut x = input;
+    equal(x, x);
+    if helper::below(x, limit) { checked(x, limit) } else { 1 }
+}
+fn main() -> i32 { checked(3, 5); route(3, 5) }";
+    fs::write(&source, program).unwrap();
+    let mir = scratch.path().join("out.mir");
+    invoke(&["emit", "mir"], &source, Some(&mir), true);
+    let previous = fs::read(&mir).unwrap();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    {
+        let app = scratch.path().join("app");
+        invoke(&["build"], &source, Some(&app), true);
+        assert_eq!(Command::new(app).status().unwrap().code(), Some(42));
+    }
+    for changed in [
+        program.replace("{ checked(x, limit) }", "{ x = 99; checked(x, limit) }"),
+        program.replace("{ checked(x, limit) }", "{ checked(limit, x) }"),
+        program.replace("checked(3, 5);", "checked(5, 3);"),
+        program.replace(
+            "if helper::below(x, limit) { checked(x, limit) } else { 1 }",
+            "checked(x, limit)",
+        ),
+    ] {
+        fs::write(&source, changed).unwrap();
+        let error = invoke(&["emit", "mir"], &source, Some(&mir), false);
+        assert!(
+            error.contains("cannot prove `requires` of `checked` at this call"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&mir).unwrap(), previous);
+    }
+}
+
+#[test]
+fn lazy_boolean_branches_preserve_only_reaching_contract_facts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("main.ptn");
+    let bridge = scratch.path().join("bridge.rs");
+    fs::write(
+        &source,
+        "mod bridge;
+fn admits(x: i32) -> bool requires: x > 0, { true }
+fn positive(x: i32) -> i32 requires: x > 0, { 42 }
+fn main() -> i32 {
+    if bridge::route(0) != 7 { return 1; }
+    if bridge::choose(0) != 8 { return 2; }
+    if bridge::skip() == false { return 3; }
+    bridge::route(1)
+}",
+    )
+    .unwrap();
+    let program = "pub fn route(x: i32) -> i32 {
+    if x > 0 && super::admits(x) { super::positive(x) } else { 7 }
+}
+pub fn choose(x: i32) -> i32 {
+    if x <= 0 || super::admits(x) { 8 } else { super::positive(x) }
+}
+pub fn skip() -> bool { true || false && (return false) }
+";
+    fs::write(&bridge, program).unwrap();
+    let mir = scratch.path().join("out.mir");
+    invoke(&["emit", "mir"], &source, Some(&mir), true);
+    let previous = fs::read(&mir).unwrap();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    {
+        let app = scratch.path().join("app");
+        invoke(&["build"], &source, Some(&app), true);
+        assert_eq!(Command::new(app).status().unwrap().code(), Some(42));
+    }
+    for (before, after, diagnostic, location) in [
+        (
+            "x > 0 &&",
+            "x >= 0 &&",
+            "cannot prove `requires` of `admits`",
+            "bridge.rs:2:",
+        ),
+        (
+            "|| super::admits(x) { 8 } else { super::positive(x) }",
+            "|| super::admits(x) { super::positive(x) } else { 8 }",
+            "cannot prove `requires` of `positive`",
+            "bridge.rs:5:",
+        ),
+        (
+            "true || false",
+            "true || 0",
+            "expected bool, found i32",
+            "bridge.rs:7:",
+        ),
+    ] {
+        let changed = program.replace(before, after);
+        assert_ne!(program, changed);
+        fs::write(&bridge, changed).unwrap();
+        let error = invoke(&["emit", "mir"], &source, Some(&mir), false);
+        assert!(
+            error.contains(diagnostic) && error.contains(location),
+            "{error}"
+        );
+        assert_eq!(fs::read(&mir).unwrap(), previous);
+    }
+}
+
+#[test]
+fn signed_division_proves_nonzero_and_no_overflow_before_emission() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("main.ptn");
+    let bridge = scratch.path().join("bridge.rs");
+    let program = "mod bridge;
+fn quotient(n: i32, d: i32) -> i32 requires: d != 0, d != -1, { n / d }
+fn exact() -> i32 ensures: result == -42, { -85 / 2 }
+fn main() -> i32 {
+    if quotient(-85, 2) != -42 { return 1; }
+    if bridge::divide(-2147483648, -1) != 7 { return 2; }
+    if bridge::divide(85, 0) != 7 { return 3; }
+    if bridge::divide(85, -2) != -42 { return 4; }
+    if exact() == -42 { 42 } else { 5 }
+}";
+    let rust = "pub fn divide(n: i32, d: i32) -> i32 {
+    if d == 0 || d == -1 { return 7; }
+    n / d
+}";
+    fs::write(&source, program).unwrap();
+    fs::write(&bridge, rust).unwrap();
+    let mir = scratch.path().join("out.mir");
+    invoke(&["emit", "mir"], &source, Some(&mir), true);
+    let previous = fs::read(&mir).unwrap();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    {
+        let app = scratch.path().join("app");
+        invoke(&["build"], &source, Some(&app), true);
+        assert_eq!(Command::new(app).status().unwrap().code(), Some(42));
+    }
+    for (input, message, location) in [
+        (
+            program.replace("d != 0, d != -1,", "d != 0,"),
+            "cannot prove `i32` division will not overflow",
+            "main.ptn:2:",
+        ),
+        (
+            "fn bare() -> i32 { 4 / 0 }".into(),
+            "cannot prove `i32` divisor is nonzero",
+            "main.ptn:1:",
+        ),
+        (
+            "fn bare() -> i32 { -2147483648 / -1 }".into(),
+            "cannot prove `i32` division will not overflow",
+            "main.ptn:1:",
+        ),
+    ] {
+        fs::write(&source, input).unwrap();
+        let error = invoke(&["emit", "mir"], &source, Some(&mir), false);
+        assert!(
+            error.contains(message) && error.contains(location),
+            "{error}"
+        );
+        assert_eq!(fs::read(&mir).unwrap(), previous);
+    }
+}
+
+#[test]
+fn boolean_contract_clauses_support_and_or_and_not() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("boolean.ptn");
+    fs::write(
+        &source,
+        "fn both(x: i32, y: i32) -> i32\nrequires: x > 0 && y > 0,\nensures: result >= 0 || !false,\n{ x }\nfn main() -> i32 { both(1, 2) }",
+    )
+    .unwrap();
+    invoke(&["check"], &source, None, true);
+
+    fs::write(
+        &source,
+        "fn divide(n: i32, d: i32) -> i32 requires: d != 0 && d != -1, { n / d }\nfn main() -> i32 { divide(1, 0) }",
+    )
+    .unwrap();
+    let output = scratch.path().join("boolean.mir");
+    let error = invoke(&["emit", "mir"], &source, Some(&output), false);
+    assert!(
+        error.contains("cannot prove `requires` of `divide`"),
+        "{error}"
+    );
 }
 
 fn invoke(
