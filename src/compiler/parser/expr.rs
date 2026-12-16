@@ -7,6 +7,8 @@ use crate::compiler::{
     tokenizer::{Delimiter as D, Keyword as K, Operator as O, TokenType as T},
 };
 
+const SUPPORTED_INT_SUFFIXES: &[&str] = &["i32", "i64", "u32", "u64"];
+
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Result<Expr, Diagnostic> {
         if self.depth == 256 {
@@ -92,17 +94,72 @@ impl Parser<'_> {
     }
 
     fn division(&mut self) -> Result<Expr, Diagnostic> {
-        let lhs = self.atom()?;
+        let lhs = self.postfix()?;
         if self.take(T::Operator(O::Slash)).is_none() {
             return Ok(lhs);
         }
-        let rhs = self.atom()?;
+        let rhs = self.postfix()?;
         if self.peek() == Some(&T::Operator(O::Slash)) {
             return Err(self.error("parenthesize chained division"));
         }
         Ok(Expr {
             span: lhs.span.start..rhs.span.end,
             kind: ExprKind::Divide(Box::new(lhs), Box::new(rhs)),
+        })
+    }
+
+    /// Postfix operations: calls `f(a, b)` and struct literals `Path { field: expr, ... }`.
+    /// Add `.field` or `[index]` here once your tokenizer/AST defines field/index tokens.
+    fn postfix(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.atom()?;
+        loop {
+            if self.take(T::Delimiter(D::LeftParen)).is_some() {
+                let args = self.list(Self::expr)?;
+                let end = self.span().end;
+                expr = match expr.kind {
+                    ExprKind::Item(path) => Expr {
+                        span: expr.span.start..end,
+                        kind: ExprKind::Call(path, args),
+                    },
+                    _ => return Err(self.error("callee must be a named path")),
+                };
+            } else if let ExprKind::Item(path) = expr.kind
+                && self.peek() == Some(&T::Delimiter(D::LeftBrace))
+            {
+                expr = self.struct_literal(expr.span.start, path)?;
+            } else {
+                break;
+            }
+        }
+        Ok(expr)
+    }
+
+    fn struct_literal(&mut self, start: usize, path: ItemPath) -> Result<Expr, Diagnostic> {
+        self.delimiter(D::LeftBrace, "{")?;
+        let mut fields = Vec::new();
+        let end = loop {
+            if let Some(close) = self.take(T::Delimiter(D::RightBrace)) {
+                break close.end;
+            }
+            let field_name = self.name()?;
+            let value = if self.take(T::Delimiter(D::Colon)).is_some() {
+                self.expr()?
+            } else {
+                // Field shorthand: `Point { x }` -> `x: x`
+                Expr {
+                    span: field_name.span.clone(),
+                    kind: ExprKind::Local(field_name.clone()),
+                }
+            };
+            fields.push((field_name, value));
+            if self.take(T::Delimiter(D::Comma)).is_none() {
+                let close = self.delimiter(D::RightBrace, "}")?;
+                break close.end;
+            }
+        };
+        Ok(Expr {
+            span: start..end,
+            kind: ExprKind::Struct(path, fields),
         })
     }
 
@@ -222,43 +279,24 @@ impl Parser<'_> {
             if let Some(close) = self.take(T::Delimiter(D::RightBrace)) {
                 break close.end;
             }
-            let start = self.span().start;
-            let (pattern, end) = match self.peek() {
-                Some(T::Operator(O::Wildcard)) => (Pattern::Wildcard, self.next().end),
-                Some(T::Keyword(K::True | K::False)) => {
-                    let value = self.peek() == Some(&T::Keyword(K::True));
-                    (Pattern::Bool(value), self.next().end)
-                }
-                Some(T::Operator(O::Minus) | T::UintLiteral(_) | T::BigUintLiteral(_)) => {
-                    let expr = self.number()?;
-                    let ExprKind::Integer { value, .. } = expr.kind else {
-                        return Err(Diagnostic::new(
-                            expr.span,
-                            "floating-point match patterns are unsupported",
-                        ));
-                    };
-                    (Pattern::Integer(value), expr.span.end)
-                }
-                _ => return Err(self.error("expected an integer, boolean, or `_` match pattern")),
-            };
+            let (pattern, arm_start) = self.match_pattern()?;
+            let end = pattern_end(&pattern, arm_start);
             self.take(T::Operator(O::FatArrow))
                 .ok_or_else(|| self.error("expected `=>` after the match pattern"))?;
             let body = self.expr()?;
+            let needs_comma = !matches!(
+                body.kind,
+                ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If(..) | ExprKind::Match(..)
+            );
             if self.take(T::Delimiter(D::Comma)).is_none()
                 && self.peek() != Some(&T::Delimiter(D::RightBrace))
-                && !matches!(
-                    body.kind,
-                    ExprKind::Block(_)
-                        | ExprKind::Unsafe(_)
-                        | ExprKind::If(..)
-                        | ExprKind::Match(..)
-                )
+                && needs_comma
             {
                 return Err(self.error("expected `,` between match arms"));
             }
             arms.push(MatchArm {
                 pattern,
-                span: start..end,
+                span: arm_start..end,
                 body,
             });
         };
@@ -266,6 +304,37 @@ impl Parser<'_> {
             span: start..end,
             kind: ExprKind::Match(Box::new(subject), arms),
         })
+    }
+
+    fn match_pattern(&mut self) -> Result<(Pattern, usize), Diagnostic> {
+        let start = self.span().start;
+        let pattern = match self.peek() {
+            Some(T::Operator(O::Wildcard)) => {
+                self.next();
+                Pattern::Wildcard
+            }
+            Some(T::Keyword(K::True | K::False)) => {
+                let value = self.peek() == Some(&T::Keyword(K::True));
+                self.next();
+                Pattern::Bool(value)
+            }
+            Some(T::Operator(O::Minus) | T::UintLiteral(_) | T::BigUintLiteral(_)) => {
+                let expr = self.number()?;
+                let ExprKind::Integer { value, .. } = expr.kind else {
+                    return Err(Diagnostic::new(
+                        expr.span,
+                        "floating-point match patterns are unsupported",
+                    ));
+                };
+                Pattern::Integer(value)
+            }
+            _ => {
+                // Path/variant patterns (e.g. `Color::Red` or `Option::Some(x)`) can be added
+                // once `Pattern::Path(ItemPath)` / tuple-variant patterns exist in `parser`.
+                return Err(self.error("expected an integer, boolean, or `_` match pattern"));
+            }
+        };
+        Ok((pattern, start))
     }
 
     fn name_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -295,13 +364,8 @@ impl Parser<'_> {
         };
         let name = self
             .name()
-            .map_err(|_| self.error("expected a scalar expression"))?;
-        if !prefixed
-            && !matches!(
-                self.peek(),
-                Some(T::Operator(O::PathAccess) | T::Delimiter(D::LeftParen))
-            )
-        {
+            .map_err(|_| self.error("expected an expression"))?;
+        if !prefixed && self.peek() != Some(&T::Operator(O::PathAccess)) {
             return Ok(Expr {
                 span: name.span.clone(),
                 kind: ExprKind::Local(name),
@@ -317,12 +381,10 @@ impl Parser<'_> {
             qualified: prefixed || segments.len() > 1,
             segments,
         };
-        let kind = if self.take(T::Delimiter(D::LeftParen)).is_some() {
-            ExprKind::Call(path, self.list(Self::expr)?)
-        } else {
-            ExprKind::Item(path)
-        };
-        Ok(Expr { span, kind })
+        Ok(Expr {
+            span,
+            kind: ExprKind::Item(path),
+        })
     }
 
     fn path_separator(&mut self) -> Result<(), Diagnostic> {
@@ -340,8 +402,10 @@ impl Parser<'_> {
         };
         if matches!(token.tok_type, T::FloatLiteral(_)) {
             let suffix = token.suffix.as_deref();
-            if suffix != Some("f32") && (self.rust || suffix.is_some()) {
-                return Err(self.error("only `f32` floats are supported; use the `f32` suffix"));
+            if suffix != Some("f32") && suffix != Some("f64") && (self.rust || suffix.is_some()) {
+                return Err(self.error(
+                    "only `f32` and `f64` floats are supported; use the `f32` or `f64` suffix",
+                ));
             }
             let span = self.span();
             // Parse directly as f32 to avoid an intermediate f64 rounding.
@@ -358,8 +422,13 @@ impl Parser<'_> {
                 kind: ExprKind::Float(if negative { -value } else { value }),
             });
         }
-        if token.suffix.as_deref().is_some_and(|s| s != "i32") {
-            return Err(self.error("only the `i32` integer suffix is supported"));
+        if token
+            .suffix
+            .as_deref()
+            .is_some_and(|s| !SUPPORTED_INT_SUFFIXES.contains(&s))
+        {
+            return Err(self
+                .error("only the `i32`, `i64`, `u32`, and `u64` integer suffixes are supported"));
         }
         let magnitude = match token.tok_type {
             T::UintLiteral(value) => i128::try_from(value).map_err(|_| self.error(message))?,
@@ -373,5 +442,11 @@ impl Parser<'_> {
             span: start..end,
             kind: ExprKind::Integer { value, suffixed },
         })
+    }
+}
+
+fn pattern_end(pattern: &Pattern, fallback_start: usize) -> usize {
+    match pattern {
+        Pattern::Wildcard | Pattern::Bool(_) | Pattern::Integer(_) => fallback_start + 1,
     }
 }

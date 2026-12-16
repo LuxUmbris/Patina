@@ -8,17 +8,17 @@ use crate::compiler::{
 };
 
 use super::{
-    domain::{Domain, float_rank, reverse},
+    domain::{Domain, f32_rank, f64_rank, reverse},
     spec::{Predicate, Subject, Test},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Input {
     Value(Operand),
     Rank(i64),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Relation {
     lhs: Input,
     op: Comparison,
@@ -291,8 +291,32 @@ impl State {
         match operand {
             Operand::Unit => Fact::known(0),
             Operand::Bool(b) => Fact::known(i64::from(b)),
+            Operand::I8(n) => Fact::known(i64::from(n)),
+            Operand::I16(n) => Fact::known(i64::from(n)),
+            Operand::I64(n) => Fact::known(n),
+            Operand::U8(n) => Fact::known(i64::from(n)),
+            Operand::U16(n) => Fact::known(i64::from(n)),
+            Operand::U32(n) => Fact::known(i64::from(n)),
+            Operand::U64(n) => Fact::known(
+                i64::try_from(n).unwrap_or_else(|_| panic!("`u64` value {n} exceeds `i64::MAX`")),
+            ),
+            Operand::I128(n) => Fact::known(
+                i64::try_from(n).unwrap_or_else(|_| panic!("`i128` value {n} exceeds `i64::MAX`")),
+            ),
+            Operand::U128(n) => Fact::known(
+                i64::try_from(n).unwrap_or_else(|_| panic!("`u128` value {n} exceeds `i64::MAX`")),
+            ),
+            Operand::Integer(n) => Fact::known(
+                i64::try_from(n)
+                    .unwrap_or_else(|_| panic!("`Integer` value {n} exceeds `i64::MAX`")),
+            ),
+            Operand::F64(n) => Fact::known(f64_rank(n)),
+            Operand::Value(id) => self.values[id.0]
+                .as_ref()
+                .expect("MIR value defined along this path")
+                .clone(),
             Operand::I32(n) => Fact::known(n.into()),
-            Operand::F32(n) => Fact::known(float_rank(n)),
+            Operand::F32(n) => Fact::known(f32_rank(n)),
             Operand::Value(id) => self.values[id.0]
                 .as_ref()
                 .expect("MIR value defined along this path")

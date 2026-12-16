@@ -8,11 +8,22 @@ pub(super) struct Domain {
 }
 
 // Non-NaN binary32 values are ordered by signed magnitude; both zeros rank as 0.
-pub(super) fn float_rank(value: f32) -> i64 {
+pub(super) fn f32_rank(value: f32) -> i64 {
     debug_assert!(!value.is_nan());
     let bits = value.to_bits();
-    let magnitude = i64::from(bits & 0x7fff_ffff);
+    let magnitude = (bits & 0x7fff_ffff) as i64;
     if bits >> 31 == 0 {
+        magnitude
+    } else {
+        -magnitude
+    }
+}
+
+pub(super) fn f64_rank(value: f64) -> i64 {
+    debug_assert!(!value.is_nan());
+    let bits = value.to_bits();
+    let magnitude = (bits & 0x7fff_ffff_ffff_ffff) as i64;
+    if bits >> 63 == 0 {
         magnitude
     } else {
         -magnitude
@@ -23,14 +34,24 @@ impl Domain {
     pub(super) fn any(ty: Ty) -> Self {
         let bounds = match ty {
             Ty::Never => unreachable!("a divergent expression has no proof value"),
+            Ty::I8 => (i8::MIN.into(), i8::MAX.into()),
+            Ty::I16 => (i16::MIN.into(), i16::MAX.into()),
             Ty::I32 => (i32::MIN.into(), i32::MAX.into()),
+            Ty::I64 => (i64::MIN, i64::MAX),
+            Ty::I128 => (i128::MIN.into(), i128::MAX.into()),
+            Ty::U8 => (u8::MIN.into(), u8::MAX.into()),
+            Ty::U16 => (u16::MIN.into(), u16::MAX.into()),
+            Ty::U32 => (u32::MIN.into(), u32::MAX.into()),
+            Ty::U64 => (u64::MIN as i64, u64::MAX as i64),
+            Ty::U128 => (u128::MIN as i64, u128::MAX as i64),
             Ty::Bool => (0, 1),
             Ty::Unit => (0, 0),
-            Ty::F32 => (float_rank(f32::NEG_INFINITY), float_rank(f32::INFINITY)),
+            Ty::F32 => (f32_rank(f32::NEG_INFINITY), f32_rank(f32::INFINITY)),
+            Ty::F64 => (f64_rank(f64::NEG_INFINITY), f64_rank(f64::INFINITY)),
         };
         Self {
             intervals: vec![bounds],
-            nan: ty == Ty::F32,
+            nan: ty == Ty::F32 || ty == Ty::F64,
         }
     }
 

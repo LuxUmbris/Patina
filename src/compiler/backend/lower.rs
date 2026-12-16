@@ -18,8 +18,18 @@ fn scalar_type(context: &Context, ty: Ty) -> Option<BasicTypeEnum<'_>> {
     match ty {
         Ty::Unit | Ty::Never => None,
         Ty::Bool => Some(context.bool_type().into()),
+        Ty::I8 => Some(context.i8_type().into()),
+        Ty::I16 => Some(context.i16_type().into()),
         Ty::I32 => Some(context.i32_type().into()),
+        Ty::I64 => Some(context.i64_type().into()),
+        Ty::I128 => Some(context.i128_type().into()),
+        Ty::U8 => Some(context.i8_type().into()),
+        Ty::U16 => Some(context.i16_type().into()),
+        Ty::U32 => Some(context.i32_type().into()),
+        Ty::U64 => Some(context.i64_type().into()),
+        Ty::U128 => Some(context.i128_type().into()),
         Ty::F32 => Some(context.f32_type().into()),
+        Ty::F64 => Some(context.f64_type().into()),
     }
 }
 
@@ -302,13 +312,49 @@ fn operand_value<'ctx>(
                 .const_int(u64::from(value), false)
                 .into(),
         ),
+        Operand::I8(value) => Some(
+            context
+                .i8_type()
+                .const_int(value as u8 as u64, false)
+                .into(),
+        ),
+        Operand::I16(value) => Some(
+            context
+                .i16_type()
+                .const_int(value as u16 as u64, false)
+                .into(),
+        ),
         Operand::I32(value) => Some(
             context
                 .i32_type()
                 .const_int(value as u32 as u64, false)
                 .into(),
         ),
+        Operand::I64(value) => Some(context.i64_type().const_int(value as u64, false).into()),
+        Operand::I128(value) => Some(
+            context
+                .i128_type()
+                .const_int(value as u128 as u64, false)
+                .into(),
+        ),
+        Operand::U8(value) => Some(context.i8_type().const_int(value as u64, false).into()),
+        Operand::U16(value) => Some(context.i16_type().const_int(value as u64, false).into()),
+        Operand::U32(value) => Some(context.i32_type().const_int(value as u64, false).into()),
+        Operand::U64(value) => Some(context.i64_type().const_int(value as u64, false).into()),
+        Operand::U128(value) => Some(
+            context
+                .i128_type()
+                .const_int(value as u128 as u64, false)
+                .into(),
+        ),
+        Operand::Integer(value) => Some(
+            context
+                .i128_type()
+                .const_int(value as u128 as u64, false)
+                .into(),
+        ),
         Operand::F32(value) => Some(context.f32_type().const_float(f64::from(value)).into()),
+        Operand::F64(value) => Some(context.f64_type().const_float(value).into()),
         Operand::Value(id) => {
             Some(values[id.0].ok_or_else(|| format!("undefined MIR value %{}", id.0))?)
         }

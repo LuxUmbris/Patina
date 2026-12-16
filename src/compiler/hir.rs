@@ -8,13 +8,23 @@ use super::{
 };
 pub(crate) use ast::{BorrowKind, Comparison, Logical};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ty {
     Never,
     Unit,
     Bool,
+    I8,
+    I16,
     I32,
+    I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
     F32,
+    F64,
 }
 
 impl Ty {
@@ -23,9 +33,23 @@ impl Ty {
             Self::Never => "!",
             Self::Unit => "()",
             Self::Bool => "bool",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
             Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::I128 => "i128",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::U128 => "u128",
             Self::F32 => "f32",
+            Self::F64 => "f64",
         }
+    }
+
+    pub(crate) fn is_borrowable_scalar(self) -> bool {
+        matches!(self, Self::Bool | Self::I32 | Self::F32)
     }
 }
 
@@ -35,13 +59,14 @@ pub(crate) struct Module {
     pub main: Option<usize>,
 }
 
+#[derive(Debug)]
 pub(super) struct CImport {
     pub symbol: String,
     pub params: Vec<Ty>,
     pub result: Ty,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Callee {
     Defined(usize),
     CImport(usize),
@@ -60,7 +85,7 @@ pub(crate) struct Function {
     pub body: Block,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct PlaceId(pub usize);
 
 #[derive(Clone, Copy)]
@@ -69,7 +94,7 @@ pub(super) struct Loan {
     pub kind: BorrowKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Access {
     pub place: PlaceId,
     pub loan: Option<Loan>,
@@ -81,34 +106,50 @@ impl Access {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct Local {
     pub name: String,
     pub ty: Ty,
     pub mutable: bool,
 }
 
+#[derive(Debug)]
 pub(crate) struct Block {
     pub statements: Vec<Statement>,
     pub tail: Option<Box<Expr>>,
     pub ty: Ty,
 }
 
+#[derive(Debug)]
 pub(crate) enum Statement {
     Store(Access, Expr, ast::Span),
     Borrow(Access, Loan, ast::Span),
     Effect(Expr),
 }
 
+#[derive(Debug)]
 pub(crate) struct Expr {
     pub kind: ExprKind,
     pub ty: Ty,
 }
 
+#[derive(Debug)]
 pub(crate) enum ExprKind {
     Unit,
-    I32(i32),
-    F32(f32),
     Bool(bool),
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    I128(i128),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    U128(u128),
+    F32(f32),
+    F64(f64),
+    Integer(i128),
     Parameter(usize),
     Load(Access, ast::Span),
     Call(Callee, Vec<Expr>, ast::Span),
@@ -122,10 +163,19 @@ pub(crate) enum ExprKind {
     },
     Logical(Logical, Vec<Expr>),
     Compare(Comparison, Box<Expr>, Box<Expr>),
+    Struct(&ItemPath, HashMap<&str, Expr, RandomState, Global>),
+    EnumVariant {
+        name: String,
+        value: Box<Expr>,
+        span: ast::Span,
+    },
+    UnaryMinus(Box<Expr>, ast::Span),
+    UnaryNot(Box<Expr>, ast::Span),
+    UnaryBitNot(Box<Expr>, ast::Span),
     Divide(Box<Expr>, Box<Expr>, ast::Span),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum MatchLiteral {
     Bool(bool),
     I32(i32),
@@ -138,23 +188,30 @@ struct Signature {
     result: Ty,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Scalar {
     Bool(bool),
+    I8(i8),
+    I16(i16),
     I32(i32),
+    I64(i64),
+    I128(i128),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    U128(u128),
     F32(f32),
+    F64(f64),
+    Integer(i128),
 }
 
 impl Scalar {
     fn from_literal(expr: &ast::Expr) -> Result<Option<Self>, Diagnostic> {
-        Ok(Some(match expr.kind {
-            ast::ExprKind::Integer { value, .. } => {
-                Self::I32(i32::try_from(value).map_err(|_| {
-                    Diagnostic::new(expr.span.clone(), "integer literal does not fit i32")
-                })?)
-            }
-            ast::ExprKind::Float(value) => Self::F32(value),
-            ast::ExprKind::Bool(value) => Self::Bool(value),
+        Ok(Some(match &expr.kind {
+            ast::ExprKind::Integer { value, .. } => Self::Integer(*value),
+            ast::ExprKind::Float(value) => Self::F32(*value),
+            ast::ExprKind::Bool(value) => Self::Bool(*value),
             _ => return Ok(None),
         }))
     }
@@ -162,16 +219,37 @@ impl Scalar {
     pub fn ty(self) -> Ty {
         match self {
             Self::Bool(_) => Ty::Bool,
-            Self::I32(_) => Ty::I32,
+            Self::I8(_) => Ty::I8,
+            Self::I16(_) => Ty::I16,
+            Self::I32(_) | Self::Integer(_) => Ty::I32,
+            Self::I64(_) => Ty::I64,
+            Self::I128(_) => Ty::I128,
+            Self::U8(_) => Ty::U8,
+            Self::U16(_) => Ty::U16,
+            Self::U32(_) => Ty::U32,
+            Self::U64(_) => Ty::U64,
+            Self::U128(_) => Ty::U128,
             Self::F32(_) => Ty::F32,
+            Self::F64(_) => Ty::F64,
         }
     }
 
     fn expression(self) -> Expr {
         let kind = match self {
             Self::Bool(value) => ExprKind::Bool(value),
+            Self::I8(value) => ExprKind::I8(value),
+            Self::I16(value) => ExprKind::I16(value),
             Self::I32(value) => ExprKind::I32(value),
+            Self::I64(value) => ExprKind::I64(value),
+            Self::I128(value) => ExprKind::I128(value),
+            Self::U8(value) => ExprKind::U8(value),
+            Self::U16(value) => ExprKind::U16(value),
+            Self::U32(value) => ExprKind::U32(value),
+            Self::U64(value) => ExprKind::U64(value),
+            Self::U128(value) => ExprKind::U128(value),
             Self::F32(value) => ExprKind::F32(value),
+            Self::F64(value) => ExprKind::F64(value),
+            Self::Integer(value) => ExprKind::Integer(value),
         };
         Expr {
             kind,
@@ -187,13 +265,24 @@ struct Constant {
 
 fn check_constant(decl: &ast::ConstDecl) -> Result<Constant, Diagnostic> {
     let ty = resolve_type(&decl.ty)?;
-    let value = Scalar::from_literal(&decl.init)?.ok_or_else(|| {
+    let raw = Scalar::from_literal(&decl.init)?.ok_or_else(|| {
         Diagnostic::new(
             decl.init.span.clone(),
             "constant initializer must be a scalar literal (`bool`, `i32`, or `f32`)",
         )
     })?;
-    expect_type(ty, value.ty(), &decl.init.span)?;
+    let value = match (ty, raw) {
+        (Ty::I32, Scalar::Integer(v)) => {
+            let n = i32::try_from(v).map_err(|_| {
+                Diagnostic::new(decl.init.span.clone(), "integer literal does not fit i32")
+            })?;
+            Scalar::I32(n)
+        }
+        _ => {
+            expect_type(ty, raw.ty(), &decl.init.span)?;
+            raw
+        }
+    };
     Ok(Constant {
         value,
         public: decl.public,
@@ -406,7 +495,6 @@ fn signature(
     if function.c_export {
         let (params, result) =
             c_signature(&function.name, &function.params, &function.result, "export")?;
-        // A foreign caller does not participate in Patina's static proof system.
         if let Some(clause) = function.requires.first() {
             return Err(Diagnostic::new(
                 clause.span.clone(),
@@ -517,9 +605,19 @@ fn resolve_type(ty: &ast::TypeSyntax) -> Result<Ty, Diagnostic> {
     match ty {
         ast::TypeSyntax::Unit => Ok(Ty::Unit),
         ast::TypeSyntax::Named(name) => match name.text.as_str() {
-            "i32" => Ok(Ty::I32),
-            "f32" => Ok(Ty::F32),
             "bool" => Ok(Ty::Bool),
+            "i8" => Ok(Ty::I8),
+            "i16" => Ok(Ty::I16),
+            "i32" => Ok(Ty::I32),
+            "i64" => Ok(Ty::I64),
+            "i128" => Ok(Ty::I128),
+            "u8" => Ok(Ty::U8),
+            "u16" => Ok(Ty::U16),
+            "u32" => Ok(Ty::U32),
+            "u64" => Ok(Ty::U64),
+            "u128" => Ok(Ty::U128),
+            "f32" => Ok(Ty::F32),
+            "f64" => Ok(Ty::F64),
             _ => Err(Diagnostic::new(
                 name.span.clone(),
                 format!("unsupported type `{}`", name.text),
@@ -560,7 +658,7 @@ fn check_binding_name(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Binding {
     Parameter(usize),
     Place(PlaceId),
@@ -616,6 +714,7 @@ impl<'a, 'program> Checker<'a, 'program> {
         }
         Ok(signature)
     }
+
     fn constant_operand(&self, term: &ast::Expr) -> Result<Option<Scalar>, Diagnostic> {
         match &term.kind {
             ast::ExprKind::Local(name) => Ok(self.constants[self.file]
@@ -795,14 +894,15 @@ impl<'a, 'program> Checker<'a, 'program> {
             }
             return Ok((access, ty));
         }
-        let Some((Binding::Place(place), ty @ (Ty::Bool | Ty::I32 | Ty::F32))) =
-            self.lookup(&name.text)
-        else {
+        let Some((Binding::Place(place), ty)) = self.lookup(&name.text) else {
+            return Err(Diagnostic::new(span.clone(), "a borrow requires a local"));
+        };
+        if !ty.is_borrowable_scalar() {
             return Err(Diagnostic::new(
                 span.clone(),
                 "a borrow requires a scalar local",
             ));
-        };
+        }
         if kind == BorrowKind::Mutable && !self.locals[place.0].mutable {
             return Err(Diagnostic::new(
                 span.clone(),
@@ -1100,6 +1200,200 @@ impl<'a, 'program> Checker<'a, 'program> {
                     Ty::Bool
                 };
                 (ExprKind::Compare(*op, Box::new(left), Box::new(right)), ty)
+            }
+            A::UnaryMinus(expr) => {
+                let operand = self.expr(expr)?;
+                if !matches!(operand.ty, Ty::I32 | Ty::F32 | Ty::Never) {
+                    return Err(Diagnostic::new(
+                        expr.span.clone(),
+                        "unary minus requires an `i32` or `f32` operand",
+                    ));
+                }
+                let ty = if operand.ty == Ty::Never {
+                    Ty::Never
+                } else {
+                    operand.ty
+                };
+                (
+                    ExprKind::UnaryMinus(Box::new(operand), input.span.clone()),
+                    ty,
+                )
+            }
+            A::UnaryNot(expr) => {
+                let operand = self.expr(expr)?;
+                expect_type(Ty::Bool, operand.ty, &expr.span)?;
+                let ty = if operand.ty == Ty::Never {
+                    Ty::Never
+                } else {
+                    Ty::Bool
+                };
+                (
+                    ExprKind::UnaryNot(Box::new(operand), input.span.clone()),
+                    ty,
+                )
+            }
+            A::UnaryBitNot(expr) => {
+                let operand = self.expr(expr)?;
+                expect_type(Ty::I32, operand.ty, &expr.span)?;
+                let ty = if operand.ty == Ty::Never {
+                    Ty::Never
+                } else {
+                    Ty::I32
+                };
+                (
+                    ExprKind::UnaryBitNot(Box::new(operand), input.span.clone()),
+                    ty,
+                )
+            }
+            A::Struct(qualified, fields) => {
+                let struct_decl = self.constants[self.file]
+                    .get(qualified.text.as_str())
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            qualified.span.clone(),
+                            format!("unknown struct `{}`", qualified.text),
+                        )
+                    })?;
+                let mut checked = HashMap::new();
+                for (field, value) in fields {
+                    let field_ty =
+                        struct_decl.fields.get(field.text.as_str()).ok_or_else(|| {
+                            Diagnostic::new(
+                                field.span.clone(),
+                                format!(
+                                    "struct `{}` has no field `{}`",
+                                    qualified.text, field.text
+                                ),
+                            )
+                        })?;
+                    let value = self.expr(value)?;
+                    expect_type(*field_ty, value.ty, &value.span)?;
+                    if checked.insert(field.text.as_str(), value).is_some() {
+                        return Err(Diagnostic::new(
+                            field.span.clone(),
+                            format!("duplicate field `{}`", field.text),
+                        ));
+                    }
+                }
+                for (field, _) in &struct_decl.fields {
+                    if !checked.contains_key(field.as_str()) {
+                        return Err(Diagnostic::new(
+                            qualified.span.clone(),
+                            format!("missing field `{}`", field),
+                        ));
+                    }
+                }
+                (
+                    ExprKind::Struct(qualified.clone(), checked),
+                    Ty::Struct(qualified.clone()),
+                )
+            }
+            A::Field(qualified, field) => {
+                let struct_decl =
+                    self.constants[owner]
+                        .get(name.text.as_str())
+                        .ok_or_else(|| {
+                            Diagnostic::new(
+                                name.span.clone(),
+                                format!("unknown struct `{}`", qualified),
+                            )
+                        })?;
+                let field_ty = struct_decl.fields.get(field.text.as_str()).ok_or_else(|| {
+                    Diagnostic::new(
+                        field.span.clone(),
+                        format!("struct `{}` has no field `{}`", qualified, field.text),
+                    )
+                })?;
+                (ExprKind::Field(qualified, field), *field_ty)
+            }
+            A::Cast(lhs, rhs) => {
+                let left = self.expr(lhs)?;
+                let right = match rhs {
+                    ast::TypeSyntax::Unit => Expr {
+                        kind: ExprKind::Unit,
+                        ty: Ty::Unit,
+                    },
+                    ast::TypeSyntax::Named(name) => {
+                        let ty = resolve_type(rhs)?;
+                        Expr {
+                            kind: ExprKind::Type(ty),
+                            ty,
+                        }
+                    }
+                };
+                if !matches!(left.ty, Ty::I32 | Ty::F32 | Ty::Never)
+                    || !matches!(right.ty, Ty::I32 | Ty::F32 | Ty::Never)
+                {
+                    return Err(Diagnostic::new(
+                        input.span.clone(),
+                        "cast requires an `i32` or `f32` operand and an `i32` or `f32` target type",
+                    ));
+                }
+                let ty = if left.ty == Ty::Never || right.ty == Ty::Never {
+                    Ty::Never
+                } else {
+                    right.ty
+                };
+                (
+                    ExprKind::Cast(Box::new(left), Box::new(right), input.span.clone()),
+                    ty,
+                )
+            }
+            A::Index(lhs, rhs) => {
+                let left = self.expr(lhs)?;
+                let right = self.expr(rhs)?;
+                expect_type(Ty::I32, right.ty, &rhs.span)?;
+                let ty = if left.ty == Ty::Never || right.ty == Ty::Never {
+                    Ty::Never
+                } else {
+                    left.ty
+                };
+                (
+                    ExprKind::Index(Box::new(left), Box::new(right), input.span.clone()),
+                    ty,
+                )
+            }
+            A::EnumVariant(path, variant, payload) => {
+                let signature = self.resolve_call(path, &input.span)?;
+                if signature.params.len() > 1 {
+                    return Err(Diagnostic::new(
+                        input.span.clone(),
+                        "enum variants can have at most one payload",
+                    ));
+                }
+                let payload_ty = signature.params.get(0).copied().unwrap_or(Ty::Unit);
+                let payload_expr = match (payload, payload_ty) {
+                    (Some(expr), Ty::Unit) => {
+                        return Err(Diagnostic::new(
+                            expr.span.clone(),
+                            "enum variant has no payload",
+                        ));
+                    }
+                    (None, Ty::Unit) => None,
+                    (Some(expr), _) => {
+                        let value = self.expr(expr)?;
+                        expect_type(payload_ty, value.ty, &expr.span)?;
+                        Some(Box::new(value))
+                    }
+                    (None, _) => {
+                        return Err(Diagnostic::new(
+                            input.span.clone(),
+                            "enum variant requires a payload",
+                        ));
+                    }
+                };
+                let ty = if payload_expr
+                    .as_ref()
+                    .map_or(false, |expr| expr.ty == Ty::Never)
+                {
+                    Ty::Never
+                } else {
+                    signature.result
+                };
+                (
+                    ExprKind::EnumVariant(path.clone(), variant.clone(), payload_expr),
+                    ty,
+                )
             }
             A::Divide(lhs, rhs) => {
                 let left = self.expr(lhs)?;

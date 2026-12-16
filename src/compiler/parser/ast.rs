@@ -12,6 +12,7 @@ pub(crate) enum Comparison {
     Ge,
 }
 
+#[derive(Clone)]
 pub(crate) struct Name {
     pub text: String,
     pub span: Span,
@@ -123,6 +124,14 @@ pub(crate) enum ExprKind {
     Logical(Logical, Vec<Expr>),
     Compare(Comparison, Box<Expr>, Box<Expr>),
     Divide(Box<Expr>, Box<Expr>),
+    Struct(ItemPath, Vec<(Name, Expr)>),
+    Field(Box<Expr>, Name),
+    Index(Box<Expr>, Box<Expr>),
+    Cast(Box<Expr>, TypeSyntax),
+    UnaryMinus(Box<Expr>),
+    UnaryNot(Box<Expr>),
+    UnaryBitNot(Box<Expr>),
+    EnumVariant(ItemPath, Name, Option<Box<Expr>>),
 }
 
 #[derive(Clone, Copy)]

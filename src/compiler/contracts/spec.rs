@@ -5,7 +5,7 @@ use crate::compiler::{
 };
 
 use super::{
-    domain::{Domain, float_rank, reverse},
+    domain::{Domain, f32_rank, f64_rank, reverse},
     pure::Normalizer,
 };
 use ast::{Comparison, Expr, ExprKind, Span};
@@ -89,8 +89,20 @@ pub(super) enum Term {
 impl Term {
     pub fn scalar(value: Scalar) -> Self {
         let rank = match value {
+            Scalar::Bool(b) => i64::from(b),
+            Scalar::I8(n) => i64::from(n),
+            Scalar::I16(n) => i64::from(n),
             Scalar::I32(n) => i64::from(n),
-            Scalar::F32(n) => float_rank(n),
+            Scalar::I64(n) => n,
+            Scalar::I128(n) => n as i64,
+            Scalar::U8(n) => i64::from(n),
+            Scalar::U16(n) => i64::from(n),
+            Scalar::U32(n) => i64::from(n),
+            Scalar::U64(n) => n as i64,
+            Scalar::U128(n) => n as i64,
+            Scalar::Integer(n) => n as i64,
+            Scalar::F32(n) => f32_rank(n),
+            Scalar::F64(n) => f64_rank(n),
             Scalar::Bool(b) => i64::from(b),
         };
         Self::Atom(Subject::Constant(rank), value.ty())

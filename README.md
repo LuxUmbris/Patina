@@ -4,6 +4,8 @@
   <img src="logo.svg" alt="Patina logo" width="400">
 </p>
 
+*<p align="center">Don't account for Errors. Make Errors impossible.</p>*
+
 Patina is an independent language that aims for Rust source compatibility without relying on Rust's compiler or semantics for Patina programs. Its design centers on statically verified `requires` and `ensures` contracts: unsupported or unproven guarantees must be compile errors, not runtime assertion failures.
 
 ## Working bootstrap
@@ -78,9 +80,8 @@ Both source modes support short-circuit `&&` and `||` in function bodies. Compar
 Use the Rust host toolchain and LLVM 23.1.6 development libraries with the X86 backend. `LLVM_SYS_231_PREFIX` selects the LLVM installation; use the [LLVM build helper](crates/cargo-build-llvm/README.md) if needed. The native backend supports hosted x86-64 GNU/Linux and uses the host `cc` driver only for final executable linking.
 
 ```sh
-export LLVM_SYS_231_PREFIX=/path/to/llvm-23.1.6
-cargo test --locked --workspace
-cargo build --locked -p patinac -p tare
+cargo install --path crates/cargo-build-llvm
+cargo build-llvm --workspace
 target/debug/patinac check examples/scalars.ptn
 target/debug/patinac emit mir examples/scalars.ptn -o /tmp/patina-scalars.mir
 target/debug/patinac emit llvm-ir examples/scalars.ptn -o /tmp/patina-scalars.ll
